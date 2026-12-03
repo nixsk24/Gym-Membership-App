@@ -1,104 +1,46 @@
--- ============================================================================
--- IRONPULSE ATHLETICS — Reference Analytical SQL Queries (Academic Viva Pack)
--- Demonstrates INNER JOIN, LEFT JOIN, Scalar/Correlated Subqueries,
--- GROUP BY + HAVING, and SQL Window Functions against the 3NF schema.
--- ============================================================================
+-- IronPulse Athletics Reference Analytical Queries
 
--- 1. INNER JOIN: Active Subscriptions with Member & Plan Catalog Details
-SELECT
-  m.member_id,
-  m.full_name,
-  m.email,
-  p.plan_name,
-  p.price,
-  s.start_date,
-  s.end_date,
-  (s.end_date - CURRENT_DATE) AS days_remaining
-FROM subscriptions s
-INNER JOIN members m ON s.member_id = m.member_id
-INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-WHERE s.status = 'Active'
-ORDER BY s.end_date ASC;
-
--- 2. LEFT JOIN: All Trainers & Session Enrollment Counts (including 0-booking classes)
-SELECT
-  t.trainer_id,
-  t.full_name AS trainer_name,
-  t.specialty,
-  COUNT(DISTINCT ws.session_id) AS scheduled_classes,
-  COUNT(sb.booking_id) AS enrolled_athletes
-FROM trainers t
-LEFT JOIN workout_sessions ws ON t.trainer_id = ws.trainer_id
-LEFT JOIN session_bookings sb ON ws.session_id = sb.session_id
-GROUP BY t.trainer_id, t.full_name, t.specialty
-ORDER BY enrolled_athletes DESC, t.full_name ASC;
-
--- 3. Scalar Subquery: Active Members Paying Above Average Plan Price
-SELECT
-  m.member_id,
-  m.full_name,
-  p.plan_name,
-  p.price,
-  ROUND((
-    SELECT AVG(p2.price)
-    FROM subscriptions s2
-    INNER JOIN membership_plans p2 ON s2.plan_id = p2.plan_id
-    WHERE s2.status = 'Active'
-  ), 2) AS avg_active_plan_price
-FROM subscriptions s
-INNER JOIN members m ON s.member_id = m.member_id
-INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-WHERE s.status = 'Active'
-  AND p.price > (
-    SELECT AVG(p3.price)
-    FROM subscriptions s3
-    INNER JOIN membership_plans p3 ON s3.plan_id = p3.plan_id
-    WHERE s3.status = 'Active'
-  )
-ORDER BY p.price DESC;
-
--- 4. Correlated Subquery (NOT EXISTS): Active Members With No Check-In in Past 14 Days
-SELECT
-  m.member_id,
-  m.full_name,
-  m.email,
-  p.plan_name,
-  s.end_date,
-  (
-    SELECT MAX(a2.check_in_time)::DATE
-    FROM attendance_logs a2
-    WHERE a2.member_id = m.member_id
-  ) AS last_visit_date
+-- 1. INNER JOIN: Active members with their current plan and latest payment
+SELECT m.member_id, m.full_name, p.plan_name, s.end_date, pay.amount, pay.paid_at
 FROM members m
-INNER JOIN subscriptions s ON m.member_id = s.member_id AND s.status = 'Active'
-INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-WHERE NOT EXISTS (
-  SELECT 1
-  FROM attendance_logs a
-  WHERE a.member_id = m.member_id
-    AND a.check_in_time >= (CURRENT_DATE - INTERVAL '14 days')
-)
-ORDER BY last_visit_date ASC NULLS FIRST;
+INNER JOIN subscriptions s ON s.member_id = m.member_id AND s.status = 'active'
+INNER JOIN membership_plans p ON p.plan_id = s.plan_id
+INNER JOIN payments pay ON pay.subscription_id = s.subscription_id
+ORDER BY pay.paid_at DESC;
 
--- 5. GROUP BY + HAVING: Membership Plans Exceeding $1,000 Cumulative Revenue
-SELECT
-  p.plan_name,
-  COUNT(pay.payment_id) AS total_transactions,
-  ROUND(SUM(pay.amount), 2) AS cumulative_revenue,
-  ROUND(AVG(pay.amount), 2) AS avg_ticket
+-- 2. LEFT JOIN: All workout sessions with current booked count and remaining spots
+SELECT ws.session_id, ws.title, t.full_name AS trainer_name, ws.session_date,
+       ws.max_capacity,
+       COUNT(sb.booking_id) FILTER (WHERE sb.booking_status IN ('confirmed', 'attended')) AS booked_count,
+       ws.max_capacity - COUNT(sb.booking_id) FILTER (WHERE sb.booking_status IN ('confirmed', 'attended')) AS spots_remaining
+FROM workout_sessions ws
+LEFT JOIN trainers t ON t.trainer_id = ws.trainer_id
+LEFT JOIN session_bookings sb ON sb.session_id = ws.session_id
+GROUP BY ws.session_id, t.full_name
+ORDER BY ws.session_date, ws.start_time;
+
+-- 3. Scalar & Correlated NOT EXISTS Subquery: Active members without upcoming bookings
+SELECT m.member_id, m.full_name, m.email,
+       (SELECT MAX(al.check_in_time) FROM attendance_logs al WHERE al.member_id = m.member_id) AS last_visit
+FROM members m
+WHERE m.member_status = 'active'
+  AND NOT EXISTS (
+    SELECT 1 FROM session_bookings sb
+    WHERE sb.member_id = m.member_id AND sb.booking_status = 'confirmed'
+  );
+
+-- 4. GROUP BY + HAVING: High-volume plans generating over $1,000 total collected revenue
+SELECT p.plan_name, COUNT(pay.payment_id) AS transactions, SUM(pay.amount) AS gross_revenue
 FROM membership_plans p
-INNER JOIN subscriptions s ON p.plan_id = s.plan_id
-INNER JOIN payments pay ON s.subscription_id = pay.subscription_id
-GROUP BY p.plan_id, p.plan_name
+JOIN subscriptions s ON s.plan_id = p.plan_id
+JOIN payments pay ON pay.subscription_id = s.subscription_id
+WHERE pay.payment_status = 'paid'
+GROUP BY p.plan_name
 HAVING SUM(pay.amount) > 1000
-ORDER BY cumulative_revenue DESC;
+ORDER BY gross_revenue DESC;
 
--- 6. Window Function: Monthly Revenue Ranking & Running Total per Plan
-SELECT
-  billing_month,
-  plan_name,
-  total_revenue,
-  RANK() OVER (PARTITION BY billing_month ORDER BY total_revenue DESC) AS monthly_plan_rank,
-  SUM(total_revenue) OVER (PARTITION BY plan_name ORDER BY billing_month) AS running_plan_revenue
-FROM vw_monthly_revenue_by_plan
-ORDER BY billing_month DESC, monthly_plan_rank ASC;
+-- 5. Window Function: Rank trainers by utilization rate across scheduled classes
+SELECT trainer_name, specialty, scheduled_sessions, total_bookings, total_capacity,
+       ROUND((total_bookings::NUMERIC / NULLIF(total_capacity, 0)) * 100, 1) AS utilization_pct,
+       RANK() OVER (ORDER BY total_bookings DESC) AS demand_rank
+FROM vw_trainer_workload;

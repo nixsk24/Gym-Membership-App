@@ -1,22 +1,29 @@
-export type SitePage = 'home' | 'classes' | 'portal' | 'admin';
-
 export interface MembershipPlan {
   plan_id: number;
+  plan_code: string;
   plan_name: string;
+  monthly_price: number;
   duration_days: number;
-  price: number;
-  personal_training_sessions: number;
+  access_level: string;
+  class_credits_per_month: number;
+  guest_passes_per_month: number;
   description: string;
+  is_featured: boolean;
 }
 
-export interface TrainerProfile {
+export interface Trainer {
   trainer_id: number;
   full_name: string;
-  specialty: string;
   email: string;
+  specialty: string;
+  certification: string;
+  years_experience: number;
+  bio: string;
   hourly_rate: number;
-  total_sessions: number;
-  total_bookings: number;
+  is_active: boolean;
+  scheduled_sessions?: number;
+  total_bookings?: number;
+  total_capacity?: number;
 }
 
 export interface WorkoutSession {
@@ -25,141 +32,116 @@ export interface WorkoutSession {
   trainer_name: string;
   trainer_specialty: string;
   title: string;
+  category: string;
+  studio_zone: string;
   session_date: string;
   start_time: string;
-  end_time: string;
+  duration_minutes: number;
   max_capacity: number;
   booked_count: number;
   spots_remaining: number;
+  intensity_level: 'Foundation' | 'Intermediate' | 'High Output';
+}
+
+export interface MemberProfile {
+  member_id: number;
+  full_name: string;
+  email: string;
+  phone: string;
+  emergency_contact: string;
+  member_status: 'active' | 'frozen' | 'inactive';
+  joined_at: string;
+  subscription_id: number | null;
+  plan_id: number | null;
+  plan_code: string | null;
+  plan_name: string | null;
+  monthly_price: number | null;
+  access_level: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  subscription_status: 'active' | 'expired' | 'cancelled' | null;
+  auto_renew: boolean;
+}
+
+export interface PaymentRecord {
+  payment_id: number;
+  subscription_id: number;
+  member_id: number;
+  plan_name: string;
+  amount: number;
+  payment_method: 'card' | 'ach' | 'apple_pay' | 'desk';
+  payment_status: 'paid' | 'refunded' | 'pending';
+  receipt_code: string;
+  paid_at: string;
+}
+
+export interface MemberBooking {
+  booking_id: number;
+  session_id: number;
+  title: string;
+  category: string;
+  studio_zone: string;
+  session_date: string;
+  start_time: string;
+  duration_minutes: number;
+  trainer_name: string;
+  booking_status: 'confirmed' | 'cancelled' | 'attended';
+  booked_at: string;
+}
+
+export interface AttendanceRecord {
+  attendance_id: number;
+  member_id: number;
+  member_name?: string;
+  plan_name?: string;
+  check_in_time: string;
+  zone_entered: string;
+  check_in_method: 'portal_pass' | 'front_desk' | 'nfc_band';
 }
 
 export interface MemberPortalData {
-  member: {
-    member_id: number;
-    full_name: string;
-    email: string;
-    phone: string;
-    join_date: string;
-    emergency_contact: string;
-  };
-  subscription: {
-    subscription_id: number;
-    plan_id: number;
-    plan_name: string;
-    price: number;
-    personal_training_sessions: number;
-    start_date: string;
-    end_date: string;
-    days_remaining: number;
-    status: string;
-  } | null;
-  payments: Array<{
-    payment_id: number;
-    amount: number;
-    payment_method: string;
-    payment_date: string;
-    transaction_ref: string;
-    plan_name: string;
-  }>;
-  bookings: Array<{
-    booking_id: number;
-    session_id: number;
-    title: string;
-    trainer_name: string;
-    session_date: string;
-    start_time: string;
-    end_time: string;
-  }>;
-  attendance: Array<{
-    log_id: number;
-    check_in_time: string;
-    check_out_time: string | null;
-  }>;
+  member: MemberProfile;
+  payments: PaymentRecord[];
+  bookings: MemberBooking[];
+  attendance: AttendanceRecord[];
+}
+
+export interface MonthlyRevenueByPlan {
+  billing_month: string;
+  plan_id: number;
+  plan_name: string;
+  payment_count: number;
+  total_revenue: number;
+}
+
+export interface ExpiringSubscription {
+  subscription_id: number;
+  member_id: number;
+  full_name: string;
+  email: string;
+  plan_name: string;
+  monthly_price: number;
+  end_date: string;
+  days_remaining: number;
+  auto_renew: boolean;
 }
 
 export interface AdminOverviewData {
   kpis: {
     active_members: number;
+    total_members: number;
     monthly_revenue: number;
-    most_popular_plan: string;
-    most_popular_count: number;
-    expiring_count: number;
-    open_checkins: number;
+    expiring_soon_count: number;
+    class_utilization_pct: number;
+    today_checkins: number;
   };
-  monthlyRevenue: Array<{
-    billing_month: string;
-    transactions: number;
-    revenue: number;
-  }>;
-  revenueByPlan: Array<{
-    plan_name: string;
-    unit_price: number;
-    active_members: number;
-    cumulative_revenue: number;
-  }>;
-  trainerWorkload: Array<{
-    trainer_id: number;
-    trainer_name: string;
-    specialty: string;
-    hourly_rate: number;
-    total_sessions: number;
-    total_bookings: number;
-    total_capacity_seats: number;
-    utilization_pct: number;
-  }>;
-  expiringSoon: Array<{
-    subscription_id: number;
-    member_id: number;
-    full_name: string;
-    email: string;
-    phone: string;
-    plan_name: string;
-    renewal_price: number;
-    end_date: string;
-    days_remaining: number;
-  }>;
-}
-
-export interface AdminMemberRow {
-  member_id: number;
-  full_name: string;
-  email: string;
-  phone: string;
-  join_date: string;
-  emergency_contact: string;
-  subscription_id: number | null;
-  plan_id: number | null;
-  plan_name: string | null;
-  plan_price: number | null;
-  start_date: string | null;
-  end_date: string | null;
-  subscription_status: string;
-  last_check_in: string | null;
+  revenue_by_plan: MonthlyRevenueByPlan[];
+  trainer_workload: Trainer[];
+  expiring_subscriptions: ExpiringSubscription[];
+  members: MemberProfile[];
 }
 
 export interface AdminAttendanceData {
-  logs: Array<{
-    log_id: number;
-    member_id: number;
-    full_name: string;
-    email: string;
-    plan_name: string;
-    check_in_time: string;
-    check_out_time: string | null;
-  }>;
-  sessionRosters: Array<{
-    session_id: number;
-    title: string;
-    trainer_name: string;
-    session_date: string;
-    start_time: string;
-    end_time: string;
-    max_capacity: number;
-    attendees: Array<{
-      booking_id: number;
-      member_id: number;
-      full_name: string;
-      booked_at: string;
-    }>;
-  }>;
+  active_profiles: MemberProfile[];
+  recent_logs: AttendanceRecord[];
 }
