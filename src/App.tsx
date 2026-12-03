@@ -1,81 +1,127 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { MembershipPlan, SitePage, TrainerProfile, WorkoutSession } from './types.ts';
-import { HomeAndPlansView } from './components/HomeAndPlansView.tsx';
-import { TrainersAndClassesView } from './components/TrainersAndClassesView.tsx';
-import { MemberPortalView } from './components/MemberPortalView.tsx';
-import { AdminDashboardView } from './components/AdminDashboardView.tsx';
+import type { DashboardData, NavTab, SchemaMetadata, SqlPreset } from './types.ts';
+import { OverviewDashboard } from './components/OverviewDashboard.tsx';
+import { OperationsWorkspace } from './components/OperationsWorkspace.tsx';
+import { ErSchemaView } from './components/ErSchemaView.tsx';
+import { SqlLabView } from './components/SqlLabView.tsx';
+import { VivaGuideView } from './components/VivaGuideView.tsx';
 
 export default function App() {
-  const [page, setPage] = useState<SitePage>('home');
-  const [plans, setPlans] = useState<MembershipPlan[]>([]);
-  const [trainers, setTrainers] = useState<TrainerProfile[]>([]);
-  const [sessions, setSessions] = useState<WorkoutSession[]>([]);
-  const [loadingPublic, setLoadingPublic] = useState(true);
-  const [portalEmail, setPortalEmail] = useState('');
-  const [joinTriggerCount, setJoinTriggerCount] = useState(0);
+  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [opsSubTab, setOpsSubTab] = useState<'members' | 'attendance' | 'payments' | 'sessions'>('members');
+  const [registerSignal, setRegisterSignal] = useState(0);
 
-  const loadPublicData = useCallback(async () => {
-    setLoadingPublic(true);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const [schema, setSchema] = useState<SchemaMetadata | null>(null);
+  const [schemaLoading, setSchemaLoading] = useState(true);
+
+  const [presets, setPresets] = useState<SqlPreset[]>([]);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+
+  const fetchDashboard = useCallback(async () => {
+    setDashboardLoading(true);
+    setDashboardError(null);
     try {
-      const [pRes, tRes, sRes] = await Promise.all([
-        fetch('/api/plans'),
-        fetch('/api/trainers'),
-        fetch('/api/sessions'),
-      ]);
-      if (pRes.ok) setPlans(await pRes.json());
-      if (tRes.ok) setTrainers(await tRes.json());
-      if (sRes.ok) setSessions(await sRes.json());
+      const res = await fetch('/api/dashboard');
+      if (!res.ok) throw new Error('Failed to load dashboard metrics.');
+      const json = (await res.json()) as DashboardData;
+      setDashboard(json);
+    } catch (err) {
+      setDashboardError(err instanceof Error ? err.message : 'Unable to fetch dashboard.');
     } finally {
-      setLoadingPublic(false);
+      setDashboardLoading(false);
+    }
+  }, []);
+
+  const fetchSchema = useCallback(async () => {
+    setSchemaLoading(true);
+    try {
+      const res = await fetch('/api/dbms/schema');
+      if (res.ok) {
+        const json = (await res.json()) as SchemaMetadata;
+        setSchema(json);
+      }
+    } finally {
+      setSchemaLoading(false);
+    }
+  }, []);
+
+  const fetchPresets = useCallback(async () => {
+    const res = await fetch('/api/dbms/presets');
+    if (res.ok) {
+      const json = (await res.json()) as SqlPreset[];
+      setPresets(json);
+      if (json.length > 0) {
+        setActivePresetId((prev) => prev || json[0].id);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadPublicData();
-  }, [loadPublicData]);
+    void fetchDashboard();
+    void fetchSchema();
+    void fetchPresets();
+  }, [fetchDashboard, fetchSchema, fetchPresets]);
 
-  function handleJoinClubCta() {
-    setPage('home');
-    setJoinTriggerCount((c) => c + 1);
-    setTimeout(() => {
-      document.getElementById('membership-plans')?.scrollIntoView({ behavior: 'smooth' });
-    }, 50);
+  function handleRunPresetSql(presetId: string) {
+    setActivePresetId(presetId);
+    setActiveTab('sql-lab');
   }
 
-  const navItems: Array<{ id: SitePage; label: string }> = [
-    { id: 'home', label: 'Home & Plans' },
-    { id: 'classes', label: 'Trainers & Classes' },
-    { id: 'portal', label: 'Member Portal' },
-    { id: 'admin', label: 'Staff Admin' },
+  function handleOpenOperationsTab(subTab: 'members' | 'attendance' | 'payments' | 'sessions') {
+    setOpsSubTab(subTab);
+    setActiveTab('operations');
+  }
+
+  function handleRegisterShortcut() {
+    setOpsSubTab('members');
+    setActiveTab('operations');
+    setRegisterSignal((s) => s + 1);
+  }
+
+  function handleDataChanged() {
+    void fetchDashboard();
+    void fetchSchema();
+  }
+
+  const navItems: Array<{ id: NavTab; label: string }> = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'operations', label: 'Operations' },
+    { id: 'schema', label: 'ER & Schema' },
+    { id: 'sql-lab', label: 'SQL Lab' },
+    { id: 'viva', label: 'Viva Guide' },
   ];
 
   return (
-    <div className="min-h-screen bg-stone-50 text-zinc-950 flex flex-col">
-      {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {/* Top Bar: Strict 3-Zone Contract */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-8 px-6 py-3.5">
-          {/* Zone 1: Brand Wordmark */}
+          {/* Zone 1: Single-line Wordmark */}
           <button
             type="button"
-            onClick={() => setPage('home')}
-            className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setActiveTab('overview')}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            IRONPULSE ATHLETICS
+            IronLedger
           </button>
 
-          {/* Zone 2: Single-Line Navigation Links */}
-          <nav aria-label="Main Navigation" className="flex items-center gap-6 overflow-x-auto">
+          {/* Zone 2: 5 Single-line Navigation Links */}
+          <nav aria-label="Primary Navigation" className="flex items-center gap-6 overflow-x-auto">
             {navItems.map((item) => {
-              const active = page === item.id;
+              const isActive = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setPage(item.id)}
+                  onClick={() => setActiveTab(item.id)}
                   className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                    active
-                      ? 'border-orange-600 text-zinc-950'
-                      : 'border-transparent text-zinc-600 hover:text-zinc-950'
+                    isActive
+                      ? 'border-teal-600 text-slate-900'
+                      : 'border-transparent text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   {item.label}
@@ -84,75 +130,72 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Primary Action */}
+          {/* Zone 3: 1 Primary Action */}
           <div className="shrink-0">
             <button
               type="button"
-              onClick={handleJoinClubCta}
-              className="rounded bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 transition-colors whitespace-nowrap shrink-0"
+              onClick={handleRegisterShortcut}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
-              Join Club
+              Register Member
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1">
-        {page === 'home' && (
-          <HomeAndPlansView
-            plans={plans}
-            loadingPlans={loadingPublic}
-            onJoinSuccess={(email) => {
-              setPortalEmail(email);
-              void loadPublicData();
-            }}
-            onNavigate={setPage}
-            joinTriggerCount={joinTriggerCount}
+      {/* Main Content Container */}
+      <main className="mx-auto w-full max-w-[1280px] flex-1 px-6 py-8">
+        {activeTab === 'overview' && (
+          <OverviewDashboard
+            data={dashboard}
+            loading={dashboardLoading}
+            error={dashboardError}
+            onNavigate={setActiveTab}
+            onRunPresetSql={handleRunPresetSql}
           />
         )}
 
-        {page === 'classes' && (
-          <TrainersAndClassesView
-            trainers={trainers}
-            sessions={sessions}
-            loading={loadingPublic}
-            defaultMemberEmail={portalEmail}
-            onSessionBooked={() => void loadPublicData()}
+        {activeTab === 'operations' && (
+          <OperationsWorkspace
+            onDataChanged={handleDataChanged}
+            initialSubTab={opsSubTab}
+            openRegisterModalSignal={registerSignal}
           />
         )}
 
-        {page === 'portal' && (
-          <MemberPortalView
-            initialEmail={portalEmail}
-            onPortalAction={() => void loadPublicData()}
+        {activeTab === 'schema' && <ErSchemaView schema={schema} loading={schemaLoading} />}
+
+        {activeTab === 'sql-lab' && (
+          <SqlLabView
+            presets={presets}
+            activePresetId={activePresetId}
+            onSelectPresetId={setActivePresetId}
+            onDatabaseReset={handleDataChanged}
           />
         )}
 
-        {page === 'admin' && (
-          <AdminDashboardView
-            plans={plans}
-            onDataMutated={() => void loadPublicData()}
+        {activeTab === 'viva' && (
+          <VivaGuideView
+            onNavigate={setActiveTab}
+            onOpenSqlPreset={handleRunPresetSql}
+            onOpenOperationsTab={handleOpenOperationsTab}
           />
         )}
       </main>
 
-      <footer className="border-t border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-[1280px] flex-col gap-3 px-6 py-6 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
-          <div className="font-medium text-zinc-700">
-            IRONPULSE ATHLETICS · 740 Brannan St, San Francisco · Open Daily 05:00–23:00
-          </div>
-          <div className="flex items-center gap-6">
-            <button type="button" onClick={() => setPage('home')} className="hover:text-zinc-900">
-              Membership Plans
-            </button>
-            <button type="button" onClick={() => setPage('classes')} className="hover:text-zinc-900">
-              Class Schedule
-            </button>
-            <button type="button" onClick={() => setPage('portal')} className="hover:text-zinc-900">
-              Member Portal
-            </button>
-            <button type="button" onClick={() => setPage('admin')} className="hover:text-zinc-900">
-              Staff Portal
+      {/* Quiet Footer */}
+      <footer className="border-t border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-[1280px] flex-col gap-2 px-6 py-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+          <span>IronLedger — Gym Membership &amp; Operations Relational DBMS</span>
+          <div className="flex items-center gap-4">
+            <a href="/api/dbms/download/schema.sql" className="hover:text-slate-800">
+              schema.sql
+            </a>
+            <a href="/api/dbms/download/seed.sql" className="hover:text-slate-800">
+              seed.sql
+            </a>
+            <button type="button" onClick={() => setActiveTab('viva')} className="hover:text-slate-800">
+              Viva Guide
             </button>
           </div>
         </div>

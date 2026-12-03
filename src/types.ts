@@ -1,165 +1,222 @@
-export type SitePage = 'home' | 'classes' | 'portal' | 'admin';
+export type NavTab = 'overview' | 'operations' | 'schema' | 'sql-lab' | 'viva';
 
-export interface MembershipPlan {
-  plan_id: number;
-  plan_name: string;
-  duration_days: number;
-  price: number;
-  personal_training_sessions: number;
-  description: string;
-}
-
-export interface TrainerProfile {
-  trainer_id: number;
-  full_name: string;
-  specialty: string;
-  email: string;
-  hourly_rate: number;
-  total_sessions: number;
-  total_bookings: number;
-}
-
-export interface WorkoutSession {
-  session_id: number;
-  trainer_id: number;
-  trainer_name: string;
-  trainer_specialty: string;
-  title: string;
-  session_date: string;
-  start_time: string;
-  end_time: string;
-  max_capacity: number;
-  booked_count: number;
-  spots_remaining: number;
-}
-
-export interface MemberPortalData {
-  member: {
-    member_id: number;
-    full_name: string;
-    email: string;
-    phone: string;
-    join_date: string;
-    emergency_contact: string;
-  };
-  subscription: {
-    subscription_id: number;
-    plan_id: number;
-    plan_name: string;
-    price: number;
-    personal_training_sessions: number;
-    start_date: string;
-    end_date: string;
-    days_remaining: number;
-    status: string;
-  } | null;
-  payments: Array<{
-    payment_id: number;
-    amount: number;
-    payment_method: string;
-    payment_date: string;
-    transaction_ref: string;
-    plan_name: string;
-  }>;
-  bookings: Array<{
-    booking_id: number;
-    session_id: number;
-    title: string;
-    trainer_name: string;
-    session_date: string;
-    start_time: string;
-    end_time: string;
-  }>;
-  attendance: Array<{
-    log_id: number;
-    check_in_time: string;
-    check_out_time: string | null;
-  }>;
-}
-
-export interface AdminOverviewData {
+export interface DashboardData {
   kpis: {
-    active_members: number;
-    monthly_revenue: number;
-    most_popular_plan: string;
-    most_popular_count: number;
-    expiring_count: number;
-    open_checkins: number;
+    total_members: number;
+    active_subscriptions: number;
+    active_mrr: number;
+    nov_revenue: number;
+    total_settled_revenue: number;
+    at_risk_count: number;
+    equipment_attention_count: number;
   };
   monthlyRevenue: Array<{
     billing_month: string;
-    transactions: number;
-    revenue: number;
+    month_total: number;
+    invoice_count: number;
   }>;
   revenueByPlan: Array<{
     plan_name: string;
-    unit_price: number;
-    active_members: number;
-    cumulative_revenue: number;
+    tier_level: string;
+    monthly_fee: number;
+    active_subscribers: number;
+    total_revenue: number;
+  }>;
+  peakHours: Array<{
+    hour_24: string;
+    hour_label: string;
+    visits: number;
   }>;
   trainerWorkload: Array<{
     trainer_id: number;
     trainer_name: string;
-    specialty: string;
+    specialization: string;
+    trainer_status: string;
     hourly_rate: number;
-    total_sessions: number;
-    total_bookings: number;
-    total_capacity_seats: number;
-    utilization_pct: number;
+    active_clients: number;
+    completed_sessions: number;
+    scheduled_sessions: number;
   }>;
-  expiringSoon: Array<{
-    subscription_id: number;
+  churnRisk: Array<{
     member_id: number;
-    full_name: string;
+    member_name: string;
     email: string;
     phone: string;
     plan_name: string;
-    renewal_price: number;
     end_date: string;
-    days_remaining: number;
+    days_until_expiry: number;
+    last_visit_date: string | null;
+    days_since_last_visit: number;
+    risk_reason: string;
+  }>;
+  zoneDistribution: Array<{
+    zone: string;
+    check_ins: number;
+    unique_members: number;
   }>;
 }
 
-export interface AdminMemberRow {
+export interface MemberRow {
   member_id: number;
   full_name: string;
   email: string;
   phone: string;
-  join_date: string;
+  date_of_birth: string;
+  gender: string;
   emergency_contact: string;
+  joined_date: string;
+  member_status: 'Active' | 'Paused' | 'Inactive';
   subscription_id: number | null;
   plan_id: number | null;
   plan_name: string | null;
-  plan_price: number | null;
+  monthly_fee: number | null;
   start_date: string | null;
   end_date: string | null;
-  subscription_status: string;
+  subscription_status: string | null;
+  trainer_id: number | null;
+  trainer_name: string;
   last_check_in: string | null;
+  total_visits: number;
 }
 
-export interface AdminAttendanceData {
-  logs: Array<{
-    log_id: number;
-    member_id: number;
-    full_name: string;
-    email: string;
-    plan_name: string;
-    check_in_time: string;
-    check_out_time: string | null;
+export interface PlanRow {
+  plan_id: number;
+  plan_name: string;
+  duration_days: number;
+  monthly_fee: number;
+  max_pt_sessions: number;
+  tier_level: string;
+  description: string;
+  is_active: number;
+}
+
+export interface TrainerRow {
+  trainer_id: number;
+  trainer_name: string;
+  specialization: string;
+  trainer_status: string;
+  hourly_rate: number;
+  active_clients: number;
+  completed_sessions: number;
+  scheduled_sessions: number;
+}
+
+export interface SubscriptionRow {
+  subscription_id: number;
+  member_id: number;
+  member_name: string;
+  plan_id: number;
+  plan_name: string;
+  monthly_fee: number;
+  duration_days: number;
+  assigned_trainer_id: number | null;
+  trainer_name: string;
+  start_date: string;
+  end_date: string;
+  status: string;
+  auto_renew: number;
+}
+
+export interface PaymentRow {
+  payment_id: number;
+  subscription_id: number;
+  member_name: string;
+  plan_name: string;
+  amount_paid: number;
+  payment_date: string;
+  payment_method: string;
+  invoice_ref: string;
+  payment_status: string;
+  subscription_status: string;
+  subscription_end_date: string;
+}
+
+export interface AttendanceRow {
+  attendance_id: number;
+  member_id: number;
+  member_name: string;
+  check_in_at: string;
+  check_out_at: string | null;
+  zone_accessed: string;
+}
+
+export interface SessionRow {
+  session_id: number;
+  trainer_id: number;
+  trainer_name: string;
+  member_id: number;
+  member_name: string;
+  session_date: string;
+  start_time: string;
+  end_time: string;
+  focus_area: string;
+  session_status: string;
+}
+
+export interface EquipmentRow {
+  equipment_id: number;
+  equipment_name: string;
+  serial_number: string;
+  zone: string;
+  purchase_date: string;
+  last_service_date: string;
+  next_service_due: string;
+  condition_status: 'Operational' | 'Maintenance Due' | 'Under Repair';
+  service_cost: number;
+}
+
+export interface SchemaTable {
+  name: string;
+  sql: string;
+  rowCount: number;
+  columns: Array<{
+    cid: number;
+    name: string;
+    type: string;
+    notnull: number;
+    dflt_value: string | null;
+    pk: number;
   }>;
-  sessionRosters: Array<{
-    session_id: number;
-    title: string;
-    trainer_name: string;
-    session_date: string;
-    start_time: string;
-    end_time: string;
-    max_capacity: number;
-    attendees: Array<{
-      booking_id: number;
-      member_id: number;
-      full_name: string;
-      booked_at: string;
-    }>;
+  foreignKeys: Array<{
+    id: number;
+    seq: number;
+    table: string;
+    from: string;
+    to: string;
+    on_update: string;
+    on_delete: string;
+    match: string;
   }>;
+  indexes: Array<{
+    seq: number;
+    name: string;
+    unique: number;
+    origin: string;
+    partial: number;
+  }>;
+}
+
+export interface SchemaMetadata {
+  tables: SchemaTable[];
+  views: Array<{ name: string; sql: string }>;
+  triggers: Array<{ name: string; tbl_name: string; sql: string }>;
+  indexes: Array<{ name: string; tbl_name: string; sql: string }>;
+  fullSchemaSql: string;
+}
+
+export interface SqlPreset {
+  id: string;
+  title: string;
+  category: 'Joins' | 'Subqueries' | 'Aggregation & HAVING' | 'Views' | 'Indexes & Plans';
+  concept: string;
+  description: string;
+  sql: string;
+}
+
+export interface SqlQueryResult {
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  truncated: boolean;
+  elapsedMs: number;
 }
