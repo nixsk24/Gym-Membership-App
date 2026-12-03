@@ -1,70 +1,95 @@
-import { useState } from 'react';
-import { HomeAndPlansView } from './components/HomeAndPlansView';
-import { TrainersAndClassesView } from './components/TrainersAndClassesView';
-import { MemberPortalView } from './components/MemberPortalView';
-import { AdminDashboardView } from './components/AdminDashboardView';
-import type { MemberProfile } from './types';
+import { useCallback, useEffect, useState } from 'react';
+import type { MembershipPlan, SitePage, TrainerProfile, WorkoutSession } from './types.ts';
+import { HomeAndPlansView } from './components/HomeAndPlansView.tsx';
+import { TrainersAndClassesView } from './components/TrainersAndClassesView.tsx';
+import { MemberPortalView } from './components/MemberPortalView.tsx';
+import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 
-type AppTab = 'home' | 'classes' | 'portal' | 'admin';
+export default function App() {
+  const [page, setPage] = useState<SitePage>('home');
+  const [plans, setPlans] = useState<MembershipPlan[]>([]);
+  const [trainers, setTrainers] = useState<TrainerProfile[]>([]);
+  const [sessions, setSessions] = useState<WorkoutSession[]>([]);
+  const [loadingPublic, setLoadingPublic] = useState(true);
+  const [portalEmail, setPortalEmail] = useState('');
+  const [joinTriggerCount, setJoinTriggerCount] = useState(0);
 
-export function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('home');
-  const [activeMemberEmail, setActiveMemberEmail] = useState('jordan.mercer@example.com');
-  const [focusCheckoutSignal, setFocusCheckoutSignal] = useState(0);
+  const loadPublicData = useCallback(async () => {
+    setLoadingPublic(true);
+    try {
+      const [pRes, tRes, sRes] = await Promise.all([
+        fetch('/api/plans'),
+        fetch('/api/trainers'),
+        fetch('/api/sessions'),
+      ]);
+      if (pRes.ok) setPlans(await pRes.json());
+      if (tRes.ok) setTrainers(await tRes.json());
+      if (sRes.ok) setSessions(await sRes.json());
+    } finally {
+      setLoadingPublic(false);
+    }
+  }, []);
 
-  const handleJoined = (member: MemberProfile) => {
-    setActiveMemberEmail(member.email);
-    setActiveTab('portal');
-  };
+  useEffect(() => {
+    void loadPublicData();
+  }, [loadPublicData]);
 
-  const handleJoinClick = () => {
-    setActiveTab('home');
-    setFocusCheckoutSignal((s) => s + 1);
-  };
+  function handleJoinClubCta() {
+    setPage('home');
+    setJoinTriggerCount((c) => c + 1);
+    setTimeout(() => {
+      document.getElementById('membership-plans')?.scrollIntoView({ behavior: 'smooth' });
+    }, 50);
+  }
+
+  const navItems: Array<{ id: SitePage; label: string }> = [
+    { id: 'home', label: 'Home & Plans' },
+    { id: 'classes', label: 'Trainers & Classes' },
+    { id: 'portal', label: 'Member Portal' },
+    { id: 'admin', label: 'Staff Admin' },
+  ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0A0B0D] text-zinc-100">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0A0B0D]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
-          {/* Zone 1: Single-line Brand Wordmark */}
+    <div className="min-h-screen bg-stone-50 text-zinc-950 flex flex-col">
+      {/* Strict 3-Zone Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-8 px-6 py-3.5">
+          {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
-            onClick={() => setActiveTab('home')}
-            className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-amber-400 transition-colors"
+            onClick={() => setPage('home')}
+            className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer"
           >
             IRONPULSE ATHLETICS
           </button>
 
-          {/* Zone 2: Concise Single-Line Text Nav Links */}
-          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-medium">
-            {[
-              { id: 'home', label: 'Home & Plans' },
-              { id: 'classes', label: 'Trainers & Classes' },
-              { id: 'portal', label: 'Member Portal' },
-              { id: 'admin', label: 'Staff Console' },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id as AppTab)}
-                className={`border-b-2 pb-0.5 transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === item.id
-                    ? 'border-amber-500 text-white'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+          {/* Zone 2: Single-Line Navigation Links */}
+          <nav aria-label="Main Navigation" className="flex items-center gap-6 overflow-x-auto">
+            {navItems.map((item) => {
+              const active = page === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setPage(item.id)}
+                  className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                    active
+                      ? 'border-orange-600 text-zinc-950'
+                      : 'border-transparent text-zinc-600 hover:text-zinc-950'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="hidden sm:flex items-center shrink-0">
+          {/* Zone 3: Primary Action */}
+          <div className="shrink-0">
             <button
               type="button"
-              onClick={handleJoinClick}
-              className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+              onClick={handleJoinClubCta}
+              className="rounded bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 transition-colors whitespace-nowrap shrink-0"
             >
               Join Club
             </button>
@@ -73,40 +98,61 @@ export function App() {
       </header>
 
       <main className="flex-1">
-        {activeTab === 'home' && (
+        {page === 'home' && (
           <HomeAndPlansView
-            onJoined={handleJoined}
-            onNavigateClasses={() => setActiveTab('classes')}
-            focusCheckoutSignal={focusCheckoutSignal}
+            plans={plans}
+            loadingPlans={loadingPublic}
+            onJoinSuccess={(email) => {
+              setPortalEmail(email);
+              void loadPublicData();
+            }}
+            onNavigate={setPage}
+            joinTriggerCount={joinTriggerCount}
           />
         )}
-        {activeTab === 'classes' && (
-          <TrainersAndClassesView activeMemberEmail={activeMemberEmail} />
+
+        {page === 'classes' && (
+          <TrainersAndClassesView
+            trainers={trainers}
+            sessions={sessions}
+            loading={loadingPublic}
+            defaultMemberEmail={portalEmail}
+            onSessionBooked={() => void loadPublicData()}
+          />
         )}
-        {activeTab === 'portal' && (
+
+        {page === 'portal' && (
           <MemberPortalView
-            initialEmail={activeMemberEmail}
-            onEmailChange={(email) => setActiveMemberEmail(email)}
+            initialEmail={portalEmail}
+            onPortalAction={() => void loadPublicData()}
           />
         )}
-        {activeTab === 'admin' && <AdminDashboardView />}
+
+        {page === 'admin' && (
+          <AdminDashboardView
+            plans={plans}
+            onDataMutated={() => void loadPublicData()}
+          />
+        )}
       </main>
 
-      <footer className="border-t border-white/10 bg-[#0A0B0D]">
-        <div className="mx-auto flex max-w-7xl flex-col justify-between gap-4 px-6 py-8 text-xs text-zinc-500 sm:flex-row sm:items-center">
-          <p>IronPulse Athletics · 440 Townsend St, San Francisco · Open 24/7</p>
+      <footer className="border-t border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-[1280px] flex-col gap-3 px-6 py-6 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
+          <div className="font-medium text-zinc-700">
+            IRONPULSE ATHLETICS · 740 Brannan St, San Francisco · Open Daily 05:00–23:00
+          </div>
           <div className="flex items-center gap-6">
-            <button type="button" onClick={() => setActiveTab('home')} className="hover:text-zinc-300">
-              Memberships
+            <button type="button" onClick={() => setPage('home')} className="hover:text-zinc-900">
+              Membership Plans
             </button>
-            <button type="button" onClick={() => setActiveTab('classes')} className="hover:text-zinc-300">
-              Classes
+            <button type="button" onClick={() => setPage('classes')} className="hover:text-zinc-900">
+              Class Schedule
             </button>
-            <button type="button" onClick={() => setActiveTab('portal')} className="hover:text-zinc-300">
+            <button type="button" onClick={() => setPage('portal')} className="hover:text-zinc-900">
               Member Portal
             </button>
-            <button type="button" onClick={() => setActiveTab('admin')} className="hover:text-zinc-300">
-              Staff Console
+            <button type="button" onClick={() => setPage('admin')} className="hover:text-zinc-900">
+              Staff Portal
             </button>
           </div>
         </div>
@@ -114,5 +160,3 @@ export function App() {
     </div>
   );
 }
-
-export default App;

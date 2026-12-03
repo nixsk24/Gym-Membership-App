@@ -1,132 +1,153 @@
--- IronPulse Athletics 3NF Schema, Constraints, Indexes, and Capacity Trigger
+-- ============================================================================
+-- IRONPULSE ATHLETICS — PostgreSQL 3NF Relational Schema
+-- Normalized across 8 tables with PKs, FKs, CHECK/UNIQUE constraints,
+-- B-Tree indexes, and PL/pgSQL capacity-enforcement trigger.
+-- ============================================================================
 
-CREATE TABLE IF NOT EXISTS membership_plans (
-  plan_id SERIAL PRIMARY KEY,
-  plan_code VARCHAR(32) NOT NULL UNIQUE,
-  plan_name VARCHAR(100) NOT NULL,
-  monthly_price NUMERIC(10, 2) NOT NULL CHECK (monthly_price > 0),
-  duration_days INTEGER NOT NULL CHECK (duration_days > 0),
-  access_level VARCHAR(64) NOT NULL,
-  class_credits_per_month INTEGER NOT NULL CHECK (class_credits_per_month >= 0),
-  guest_passes_per_month INTEGER NOT NULL DEFAULT 0 CHECK (guest_passes_per_month >= 0),
-  description TEXT NOT NULL,
-  is_featured BOOLEAN NOT NULL DEFAULT FALSE
+DROP VIEW IF EXISTS vw_expiring_subscriptions;
+DROP VIEW IF EXISTS vw_trainer_workload;
+DROP VIEW IF EXISTS vw_monthly_revenue_by_plan;
+DROP VIEW IF EXISTS vw_active_member_profiles;
+
+DROP TRIGGER IF EXISTS trg_enforce_session_capacity ON session_bookings;
+DROP FUNCTION IF EXISTS fn_enforce_session_capacity();
+
+DROP TABLE IF EXISTS attendance_logs CASCADE;
+DROP TABLE IF EXISTS session_bookings CASCADE;
+DROP TABLE IF EXISTS workout_sessions CASCADE;
+DROP TABLE IF EXISTS trainers CASCADE;
+DROP TABLE IF EXISTS payments CASCADE;
+DROP TABLE IF EXISTS subscriptions CASCADE;
+DROP TABLE IF EXISTS membership_plans CASCADE;
+DROP TABLE IF EXISTS members CASCADE;
+
+-- 1. Members (Core Identity — 1NF/2NF/3NF: no plan, pricing, or attendance data)
+CREATE TABLE members (
+  member_id         SERIAL PRIMARY KEY,
+  full_name         VARCHAR(120) NOT NULL,
+  email             VARCHAR(160) NOT NULL UNIQUE,
+  phone             VARCHAR(32)  NOT NULL,
+  date_of_birth     DATE         NOT NULL,
+  join_date         DATE         NOT NULL DEFAULT CURRENT_DATE,
+  emergency_contact VARCHAR(120) NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS members (
-  member_id SERIAL PRIMARY KEY,
-  full_name VARCHAR(120) NOT NULL,
-  email VARCHAR(160) NOT NULL UNIQUE,
-  phone VARCHAR(40) NOT NULL,
-  emergency_contact VARCHAR(160) NOT NULL,
-  date_of_birth DATE,
-  joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  member_status VARCHAR(24) NOT NULL DEFAULT 'active' CHECK (member_status IN ('active', 'frozen', 'inactive'))
+-- 2. Membership Plans (Reference Catalog — eliminates transitive fee dependencies)
+CREATE TABLE membership_plans (
+  plan_id                   SERIAL PRIMARY KEY,
+  plan_name                 VARCHAR(80)   NOT NULL UNIQUE,
+  duration_days             INTEGER       NOT NULL CHECK (duration_days > 0),
+  price                     NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+  personal_training_sessions INTEGER      NOT NULL DEFAULT 0 CHECK (personal_training_sessions >= 0),
+  description               TEXT          NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS subscriptions (
+-- 3. Subscriptions (Associative Entity linking Members and Membership Plans)
+CREATE TABLE subscriptions (
   subscription_id SERIAL PRIMARY KEY,
-  member_id INTEGER NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
-  plan_id INTEGER NOT NULL REFERENCES membership_plans(plan_id) ON DELETE RESTRICT,
-  start_date DATE NOT NULL,
-  end_date DATE NOT NULL CHECK (end_date >= start_date),
-  status VARCHAR(24) NOT NULL CHECK (status IN ('active', 'expired', 'cancelled')),
-  auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  member_id       INTEGER     NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
+  plan_id         INTEGER     NOT NULL REFERENCES membership_plans(plan_id) ON DELETE RESTRICT,
+  start_date      DATE        NOT NULL,
+  end_date        DATE        NOT NULL,
+  status          VARCHAR(20) NOT NULL DEFAULT 'Active'
+                  CHECK (status IN ('Active', 'Expired', 'Pending', 'Cancelled')),
+  CHECK (end_date > start_date)
 );
 
-CREATE TABLE IF NOT EXISTS payments (
-  payment_id SERIAL PRIMARY KEY,
-  subscription_id INTEGER NOT NULL REFERENCES subscriptions(subscription_id) ON DELETE CASCADE,
-  member_id INTEGER NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
-  amount NUMERIC(10, 2) NOT NULL CHECK (amount > 0),
-  payment_method VARCHAR(32) NOT NULL CHECK (payment_method IN ('card', 'ach', 'apple_pay', 'desk')),
-  payment_status VARCHAR(24) NOT NULL DEFAULT 'paid' CHECK (payment_status IN ('paid', 'refunded', 'pending')),
-  receipt_code VARCHAR(40) NOT NULL UNIQUE,
-  paid_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+-- 4. Payments (Historical Audit Ledger)
+CREATE TABLE payments (
+  payment_id      SERIAL PRIMARY KEY,
+  subscription_id INTEGER       NOT NULL REFERENCES subscriptions(subscription_id) ON DELETE CASCADE,
+  amount          NUMERIC(10,2) NOT NULL CHECK (amount > 0),
+  payment_method  VARCHAR(32)   NOT NULL CHECK (payment_method IN ('Card', 'UPI', 'Bank Transfer', 'Cash')),
+  payment_date    TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+  transaction_ref VARCHAR(80)   NOT NULL UNIQUE
 );
 
-CREATE TABLE IF NOT EXISTS trainers (
-  trainer_id SERIAL PRIMARY KEY,
-  full_name VARCHAR(120) NOT NULL,
-  email VARCHAR(160) NOT NULL UNIQUE,
-  specialty VARCHAR(120) NOT NULL,
-  certification VARCHAR(160) NOT NULL,
-  years_experience INTEGER NOT NULL CHECK (years_experience >= 0),
-  bio TEXT NOT NULL,
-  hourly_rate NUMERIC(10, 2) NOT NULL CHECK (hourly_rate > 0),
-  is_active BOOLEAN NOT NULL DEFAULT TRUE
+-- 5. Trainers (Coaching Roster)
+CREATE TABLE trainers (
+  trainer_id  SERIAL PRIMARY KEY,
+  full_name   VARCHAR(120)  NOT NULL,
+  specialty   VARCHAR(120)  NOT NULL,
+  email       VARCHAR(160)  NOT NULL UNIQUE,
+  hourly_rate NUMERIC(10,2) NOT NULL CHECK (hourly_rate > 0)
 );
 
-CREATE TABLE IF NOT EXISTS workout_sessions (
-  session_id SERIAL PRIMARY KEY,
-  trainer_id INTEGER NOT NULL REFERENCES trainers(trainer_id) ON DELETE RESTRICT,
-  title VARCHAR(140) NOT NULL,
-  category VARCHAR(64) NOT NULL,
-  studio_zone VARCHAR(80) NOT NULL,
-  session_date DATE NOT NULL,
-  start_time VARCHAR(16) NOT NULL,
-  duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
-  max_capacity INTEGER NOT NULL CHECK (max_capacity > 0),
-  intensity_level VARCHAR(24) NOT NULL CHECK (intensity_level IN ('Foundation', 'Intermediate', 'High Output'))
+-- 6. Workout Sessions (Scheduled Classes & Group Coaching Slots)
+CREATE TABLE workout_sessions (
+  session_id   SERIAL PRIMARY KEY,
+  trainer_id   INTEGER      NOT NULL REFERENCES trainers(trainer_id) ON DELETE RESTRICT,
+  title        VARCHAR(140) NOT NULL,
+  session_date DATE         NOT NULL,
+  start_time   TIME         NOT NULL,
+  end_time     TIME         NOT NULL,
+  max_capacity INTEGER      NOT NULL CHECK (max_capacity > 0),
+  CHECK (end_time > start_time)
 );
 
-CREATE TABLE IF NOT EXISTS session_bookings (
+-- 7. Session Bookings (M:N Resolution Table between Workout Sessions & Members)
+CREATE TABLE session_bookings (
   booking_id SERIAL PRIMARY KEY,
-  session_id INTEGER NOT NULL REFERENCES workout_sessions(session_id) ON DELETE CASCADE,
-  member_id INTEGER NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
-  booking_status VARCHAR(24) NOT NULL DEFAULT 'confirmed' CHECK (booking_status IN ('confirmed', 'cancelled', 'attended')),
-  booked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  session_id INTEGER     NOT NULL REFERENCES workout_sessions(session_id) ON DELETE CASCADE,
+  member_id  INTEGER     NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
+  booked_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (session_id, member_id)
 );
 
-CREATE TABLE IF NOT EXISTS attendance_logs (
-  attendance_id SERIAL PRIMARY KEY,
-  member_id INTEGER NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
-  check_in_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  zone_entered VARCHAR(80) NOT NULL,
-  check_in_method VARCHAR(32) NOT NULL DEFAULT 'portal_pass' CHECK (check_in_method IN ('portal_pass', 'front_desk', 'nfc_band'))
+-- 8. Attendance Logs (Atomic Facility Check-In / Check-Out Events)
+CREATE TABLE attendance_logs (
+  log_id         SERIAL PRIMARY KEY,
+  member_id      INTEGER     NOT NULL REFERENCES members(member_id) ON DELETE CASCADE,
+  check_in_time  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  check_out_time TIMESTAMPTZ NULL,
+  CHECK (check_out_time IS NULL OR check_out_time >= check_in_time)
 );
 
-CREATE INDEX IF NOT EXISTS idx_subscriptions_member_status ON subscriptions(member_id, status, end_date);
-CREATE INDEX IF NOT EXISTS idx_payments_member_paid ON payments(member_id, paid_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_date_trainer ON workout_sessions(session_date, trainer_id);
-CREATE INDEX IF NOT EXISTS idx_bookings_session_status ON session_bookings(session_id, booking_status);
-CREATE INDEX IF NOT EXISTS idx_attendance_member_time ON attendance_logs(member_id, check_in_time DESC);
+-- ============================================================================
+-- INDEXES (Foreign Keys, Date Ranges & Lookup Optimization)
+-- ============================================================================
+CREATE INDEX idx_subscriptions_member_status ON subscriptions(member_id, status);
+CREATE INDEX idx_subscriptions_end_date      ON subscriptions(end_date);
+CREATE INDEX idx_payments_sub_date           ON payments(subscription_id, payment_date);
+CREATE INDEX idx_workout_sessions_date       ON workout_sessions(session_date, trainer_id);
+CREATE INDEX idx_session_bookings_session    ON session_bookings(session_id, member_id);
+CREATE INDEX idx_attendance_member_time      ON attendance_logs(member_id, check_in_time DESC);
 
+-- ============================================================================
+-- TRIGGER: Enforce Workout Session Capacity Before Booking Insert
+-- ============================================================================
 CREATE OR REPLACE FUNCTION fn_enforce_session_capacity()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
 DECLARE
   v_max_capacity INTEGER;
-  v_current_booked INTEGER;
+  v_current_count INTEGER;
 BEGIN
-  IF NEW.booking_status <> 'confirmed' THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT max_capacity INTO v_max_capacity
+  -- Lock the parent session row to prevent race conditions under concurrent bookings
+  SELECT max_capacity
+  INTO v_max_capacity
   FROM workout_sessions
   WHERE session_id = NEW.session_id
   FOR UPDATE;
 
   IF v_max_capacity IS NULL THEN
-    RAISE EXCEPTION 'Workout session % does not exist', NEW.session_id;
+    RAISE EXCEPTION 'Workout session % does not exist.', NEW.session_id;
   END IF;
 
-  SELECT COUNT(*) INTO v_current_booked
+  SELECT COUNT(*)
+  INTO v_current_count
   FROM session_bookings
-  WHERE session_id = NEW.session_id
-    AND booking_status IN ('confirmed', 'attended');
+  WHERE session_id = NEW.session_id;
 
-  IF v_current_booked >= v_max_capacity THEN
-    RAISE EXCEPTION 'Session capacity reached (% / %)', v_current_booked, v_max_capacity;
+  IF v_current_count >= v_max_capacity THEN
+    RAISE EXCEPTION 'Session capacity reached (% / % spots filled).', v_current_count, v_max_capacity;
   END IF;
 
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
-DROP TRIGGER IF EXISTS trg_enforce_session_capacity ON session_bookings;
 CREATE TRIGGER trg_enforce_session_capacity
 BEFORE INSERT ON session_bookings
 FOR EACH ROW

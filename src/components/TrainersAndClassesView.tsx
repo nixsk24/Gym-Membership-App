@@ -1,327 +1,332 @@
-import React, { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, Users, X } from 'lucide-react';
-import type { Trainer, WorkoutSession } from '../types';
-import coachSpotlightImg from '../assets/images/coach_strength_studio_1796270294711.jpg';
+import { useState, type FormEvent } from 'react';
+import { Calendar, Clock, CheckCircle2, AlertCircle } from 'lucide-react';
+import type { TrainerProfile, WorkoutSession } from '../types.ts';
 
 interface TrainersAndClassesViewProps {
-  activeMemberEmail: string;
+  trainers: TrainerProfile[];
+  sessions: WorkoutSession[];
+  loading: boolean;
+  defaultMemberEmail: string;
+  onSessionBooked: () => void;
 }
 
-export const TrainersAndClassesView: React.FC<TrainersAndClassesViewProps> = ({
-  activeMemberEmail,
-}) => {
-  const [trainers, setTrainers] = useState<Trainer[]>([]);
-  const [sessions, setSessions] = useState<WorkoutSession[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
-  const [bookingTarget, setBookingTarget] = useState<WorkoutSession | null>(null);
-  const [bookingEmail, setBookingEmail] = useState(activeMemberEmail || 'jordan.mercer@example.com');
-  const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
-    null,
-  );
+const TRAINER_IMAGES: Record<string, string> = {
+  'Marcus Vance': '/src/assets/images/trainer_strength_coach_1796268785854.jpg',
+  'Elena Rostova': '/src/assets/images/trainer_hiit_coach_1796268784196.jpg',
+  'Maya Chen': '/src/assets/images/trainer_mobility_coach_1796268786957.jpg',
+};
 
-  const fetchData = async () => {
-    try {
-      const [tRes, sRes] = await Promise.all([fetch('/api/trainers'), fetch('/api/sessions')]);
-      const [tData, sData] = await Promise.all([tRes.json(), sRes.json()]);
-      setTrainers(tData);
-      setSessions(sData);
-    } finally {
-      setLoading(false);
-    }
-  };
+export function TrainersAndClassesView({
+  trainers,
+  sessions,
+  loading,
+  defaultMemberEmail,
+  onSessionBooked,
+}: TrainersAndClassesViewProps) {
+  const [selectedTrainerId, setSelectedTrainerId] = useState<string>('all');
+  const [bookingSession, setBookingSession] = useState<WorkoutSession | null>(null);
+  const [emailInput, setEmailInput] = useState(defaultMemberEmail || '');
+  const [bookingLoading, setBookingLoading] = useState(false);
+  const [bookingMessage, setBookingMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  useEffect(() => {
-    if (activeMemberEmail) {
-      setBookingEmail(activeMemberEmail);
-    }
-  }, [activeMemberEmail]);
-
-  const categories = ['All', ...Array.from(new Set(sessions.map((s) => s.category)))];
   const filteredSessions =
-    selectedCategory === 'All'
+    selectedTrainerId === 'all'
       ? sessions
-      : sessions.filter((s) => s.category === selectedCategory);
+      : sessions.filter((s) => String(s.trainer_id) === selectedTrainerId);
 
-  const handleBookSession = async (e: React.FormEvent) => {
+  async function handleBookSession(e: FormEvent) {
     e.preventDefault();
-    if (!bookingTarget) return;
-    setSubmitting(true);
-    setFeedback(null);
+    if (!bookingSession) return;
+    setBookingLoading(true);
+    setBookingMessage(null);
+
     try {
-      const res = await fetch(`/api/sessions/${bookingTarget.session_id}/book`, {
+      const res = await fetch(`/api/sessions/${bookingSession.session_id}/book`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: bookingEmail }),
+        body: JSON.stringify({ email: emailInput }),
       });
-      const data = await res.json();
+      const json = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Booking rejected.');
+        setBookingMessage({ type: 'error', text: json.error || 'Could not reserve session spot.' });
+        return;
       }
-      setFeedback({
+      setBookingMessage({
         type: 'success',
-        message: `Spot confirmed for ${data.session_title} (${bookingEmail}).`,
+        text: `Spot confirmed for ${json.member_name} in ${bookingSession.title}.`,
       });
-      await fetchData();
-      setBookingTarget(null);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: (err as Error).message,
-      });
+      onSessionBooked();
+    } catch {
+      setBookingMessage({ type: 'error', text: 'Network error while booking session.' });
     } finally {
-      setSubmitting(false);
+      setBookingLoading(false);
     }
-  };
+  }
 
   return (
-    <div className="mx-auto max-w-7xl space-y-20 px-6 py-12 pb-24">
-      {/* Coaching Roster Header + Editorial Spotlight */}
-      <section className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12">
-        <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#14161A] p-8 lg:col-span-7">
-          <div>
-            <p className="text-xs font-medium text-amber-400">Coaching Staff</p>
-            <h1 className="mt-2 font-display text-4xl font-bold tracking-tight text-white sm:text-5xl">
-              Specialists in force, speed, and longevity
-            </h1>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-zinc-400">
-              Every class is programmed and coached by credentialed strength and conditioning
-              specialists. Class rosters are strictly capped and enforced at booking time so coaches
-              can cue mechanics individually.
-            </p>
-          </div>
-
-          <div className="mt-8 grid grid-cols-1 gap-4 border-t border-white/10 pt-6 sm:grid-cols-2">
-            {trainers.map((trainer) => (
-              <div key={trainer.trainer_id} className="space-y-1.5 border-b border-white/5 pb-4 sm:border-b-0 sm:pb-0">
-                <div className="flex items-baseline justify-between gap-2">
-                  <h2 className="text-base font-semibold text-white">{trainer.full_name}</h2>
-                  <span className="font-mono text-xs text-zinc-400 tabular-nums">
-                    {trainer.years_experience} yrs
-                  </span>
-                </div>
-                <p className="text-xs text-amber-400">
-                  {trainer.specialty} · {trainer.certification}
-                </p>
-                <p className="text-xs leading-relaxed text-zinc-400">{trainer.bio}</p>
-              </div>
-            ))}
-          </div>
+    <div className="mx-auto max-w-[1280px] px-6 py-12 space-y-16">
+      {/* Coaching Staff Section */}
+      <section className="space-y-8">
+        <div className="border-b border-zinc-200 pb-6">
+          <p className="text-xs font-medium text-orange-600">Performance Coaching Staff</p>
+          <h1 className="mt-2 font-display text-4xl font-bold uppercase tracking-tight text-zinc-950">
+            Trainers &amp; Class Schedule
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm text-zinc-600">
+            Specialist coaches across Olympic lifting, metabolic intervals, mobility rehabilitation, and aerobic endurance.
+          </p>
         </div>
 
-        <div className="overflow-hidden rounded-xl border border-white/10 bg-[#14161A] lg:col-span-5">
-          <img
-            src={coachSpotlightImg}
-            alt="Strength coach chalking hands beside competition barbell rack"
-            referrerPolicy="no-referrer"
-            className="h-full min-h-[320px] w-full object-cover"
-          />
-        </div>
-      </section>
-
-      {/* Class Schedule & Capacity-Enforced Booking */}
-      <section className="space-y-6">
-        <div className="flex flex-col justify-between gap-4 border-b border-white/10 pb-6 md:flex-row md:items-end">
-          <div>
-            <p className="text-xs font-medium text-amber-400">Weekly Timetable</p>
-            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              Reserve your training session
-            </h2>
-          </div>
-
-          {/* Interactive Category Filter Buttons */}
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#14161A] p-1 border border-white/10">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  selectedCategory === cat
-                    ? 'bg-amber-500 text-zinc-950'
-                    : 'text-zinc-300 hover:text-white'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {feedback && (
-          <div
-            role="status"
-            className={`flex items-center justify-between gap-4 rounded-lg border px-4 py-3 text-sm ${
-              feedback.type === 'success'
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-red-500/30 bg-red-500/10 text-red-300'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {feedback.type === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-              <span>{feedback.message}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFeedback(null)}
-              className="text-xs underline opacity-80 hover:opacity-100"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {loading ? (
-          <div className="space-y-3">
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="h-20 animate-pulse rounded-xl border border-white/10 bg-[#14161A]" />
+        {loading && trainers.length === 0 ? (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-96 rounded-lg border border-zinc-200 bg-white animate-pulse" />
             ))}
           </div>
         ) : (
-          <div className="divide-y divide-white/10 overflow-hidden rounded-xl border border-white/10 bg-[#14161A]">
-            {filteredSessions.map((session) => {
-              const isFull = session.spots_remaining <= 0;
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-5 items-stretch">
+            {trainers.map((tr) => {
+              const photo = TRAINER_IMAGES[tr.full_name];
               return (
-                <div
-                  key={session.session_id}
-                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-white/[0.02] md:flex-row md:items-center"
+                <article
+                  key={tr.trainer_id}
+                  className="flex flex-col justify-between overflow-hidden rounded-lg border border-zinc-200 bg-white"
                 >
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                      <span className="font-mono text-zinc-300 tabular-nums">
-                        {session.session_date}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 font-mono text-zinc-300 tabular-nums">
-                        <Clock className="h-3.5 w-3.5 text-amber-400" />
-                        {session.start_time} ({session.duration_minutes}m)
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{session.studio_zone}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{session.intensity_level}</span>
+                  <div>
+                    {photo ? (
+                      <div className="aspect-[3/4] w-full overflow-hidden bg-zinc-100">
+                        <img
+                          src={photo}
+                          alt={`${tr.full_name} — ${tr.specialty}`}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover object-top"
+                        />
+                      </div>
+                    ) : (
+                      <div className="aspect-[3/4] w-full bg-zinc-900 p-5 flex flex-col justify-between text-white">
+                        <span className="font-mono text-xs text-zinc-400">
+                          COACH #{String(tr.trainer_id).padStart(2, '0')}
+                        </span>
+                        <div>
+                          <p className="font-display text-3xl font-bold uppercase leading-none">
+                            {tr.full_name}
+                          </p>
+                          <p className="mt-2 text-xs text-zinc-300">{tr.specialty}</p>
+                        </div>
+                      </div>
+                    )}
+                    <div className="p-4 space-y-1">
+                      <h2 className="text-base font-semibold text-zinc-950">{tr.full_name}</h2>
+                      <p className="text-xs text-zinc-600">{tr.specialty}</p>
                     </div>
-                    <h3 className="text-lg font-semibold text-white">{session.title}</h3>
-                    <p className="text-xs text-zinc-400">
-                      Coach: <span className="text-zinc-200">{session.trainer_name}</span> ·{' '}
-                      {session.category}
-                    </p>
                   </div>
-
-                  <div className="flex items-center justify-between gap-6 md:justify-end">
-                    <div className="text-right">
-                      <p className="inline-flex items-center gap-1.5 font-mono text-sm font-medium text-white tabular-nums">
-                        <Users className="h-3.5 w-3.5 text-zinc-400" />
-                        {session.booked_count} / {session.max_capacity}
-                      </p>
-                      <p
-                        className={`text-xs ${
-                          isFull
-                            ? 'font-medium text-red-400'
-                            : session.spots_remaining <= 3
-                              ? 'text-amber-400'
-                              : 'text-zinc-400'
-                        }`}
-                      >
-                        {isFull ? 'Full Capacity' : `${session.spots_remaining} spots open`}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFeedback(null);
-                        setBookingTarget(session);
-                      }}
-                      className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        isFull
-                          ? 'border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20'
-                          : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
-                      }`}
-                    >
-                      {isFull ? 'Class Full' : 'Reserve Spot'}
-                    </button>
+                  <div className="border-t border-zinc-100 px-4 py-3 flex items-center justify-between text-xs text-zinc-500 font-mono tabular-nums">
+                    <span>${tr.hourly_rate.toFixed(0)}/hr PT</span>
+                    <span>{tr.total_sessions} classes</span>
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>
         )}
       </section>
 
-      {/* Booking Modal */}
-      {bookingTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-md rounded-xl border border-white/15 bg-[#14161A] p-6">
-            <div className="flex items-start justify-between gap-4">
+      {/* Upcoming Class Schedule */}
+      <section className="space-y-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-zinc-200 pb-5">
+          <div>
+            <h2 className="font-display text-3xl font-bold uppercase tracking-tight text-zinc-950">
+              Upcoming Sessions
+            </h2>
+            <p className="mt-1 text-sm text-zinc-600">
+              Live class availability enforced by real-time spot counts. Reserve with your club email.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-100 p-1 self-start">
+            <button
+              type="button"
+              onClick={() => setSelectedTrainerId('all')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                selectedTrainerId === 'all' ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-600 hover:text-zinc-950'
+              }`}
+            >
+              All Coaches
+            </button>
+            {trainers.map((t) => (
+              <button
+                key={t.trainer_id}
+                type="button"
+                onClick={() => setSelectedTrainerId(String(t.trainer_id))}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  selectedTrainerId === String(t.trainer_id)
+                    ? 'bg-white text-zinc-950 shadow-sm'
+                    : 'text-zinc-600 hover:text-zinc-950'
+                }`}
+              >
+                {t.full_name.split(' ')[0]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
+          {filteredSessions.length === 0 ? (
+            <div className="p-8 text-center text-sm text-zinc-500">
+              No upcoming sessions scheduled for this coach.
+            </div>
+          ) : (
+            filteredSessions.map((session) => {
+              const isFull = session.spots_remaining <= 0;
+              return (
+                <div
+                  key={session.session_id}
+                  className="flex flex-col gap-4 px-6 py-4 sm:flex-row sm:items-center sm:justify-between hover:bg-stone-50 transition-colors"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 font-mono tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-zinc-800 font-medium">
+                        <Calendar className="h-3.5 w-3.5 text-zinc-400" />
+                        {session.session_date}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                        {session.start_time} – {session.end_time}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>Coach {session.trainer_name}</span>
+                    </div>
+                    <h3 className="text-base font-semibold text-zinc-950">{session.title}</h3>
+                  </div>
+
+                  <div className="flex items-center gap-5 shrink-0">
+                    <div className="text-right">
+                      <div className="font-mono text-xs font-medium tabular-nums text-zinc-900">
+                        {session.booked_count} / {session.max_capacity} enrolled
+                      </div>
+                      <div
+                        className={`text-xs font-medium ${
+                          isFull
+                            ? 'text-red-700'
+                            : session.spots_remaining <= 2
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {isFull ? 'Session Full' : `${session.spots_remaining} spots open`}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBookingSession(session);
+                        setBookingMessage(null);
+                        if (!emailInput && defaultMemberEmail) setEmailInput(defaultMemberEmail);
+                      }}
+                      className={`rounded px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        isFull
+                          ? 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                          : 'bg-zinc-950 text-white hover:bg-zinc-800'
+                      }`}
+                    >
+                      {isFull ? 'Check Waitlist / Book' : 'Book Spot'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* Reserve Spot Modal */}
+      {bookingSession && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4">
+          <div className="w-full max-w-md rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between border-b border-zinc-200 pb-3">
               <div>
-                <p className="text-xs font-medium text-amber-400">Session Booking</p>
-                <h3 className="mt-1 font-display text-2xl font-bold text-white">
-                  {bookingTarget.title}
+                <h3 className="font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
+                  Reserve Session Spot
                 </h3>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  {bookingSession.title} · {bookingSession.session_date} at {bookingSession.start_time}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setBookingTarget(null)}
-                aria-label="Close booking dialog"
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+                onClick={() => setBookingSession(null)}
+                className="text-xs font-medium text-zinc-500 hover:text-zinc-900"
               >
-                <X className="h-4 w-4" />
+                Close
               </button>
             </div>
 
-            <div className="mt-4 space-y-1 border-y border-white/10 py-3 text-xs text-zinc-300">
-              <p className="flex items-center gap-2">
-                <Calendar className="h-3.5 w-3.5 text-amber-400" />
-                <span className="font-mono tabular-nums">
-                  {bookingTarget.session_date} at {bookingTarget.start_time}
-                </span>
-              </p>
-              <p>
-                Coach {bookingTarget.trainer_name} · {bookingTarget.studio_zone}
-              </p>
-              <p className="font-mono text-zinc-400 tabular-nums">
-                Roster: {bookingTarget.booked_count} / {bookingTarget.max_capacity} booked
-              </p>
-            </div>
-
             <form onSubmit={handleBookSession} className="mt-4 space-y-4">
+              {bookingMessage && (
+                <div
+                  className={`flex items-start gap-2 rounded border p-3 text-xs ${
+                    bookingMessage.type === 'success'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-red-200 bg-red-50 text-red-900'
+                  }`}
+                >
+                  {bookingMessage.type === 'success' ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                  )}
+                  <span>{bookingMessage.text}</span>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-medium text-zinc-300" htmlFor="booking-email">
-                  Member Email
+                <label className="block text-xs font-medium text-zinc-700 mb-1">
+                  Registered Member Email
                 </label>
                 <input
-                  id="booking-email"
-                  type="email"
                   required
-                  value={bookingEmail}
-                  onChange={(e) => setBookingEmail(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0A0B0D] px-3.5 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                  type="email"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="aarav.sharma@ironpulse-demo.com"
+                  className="w-full rounded border border-zinc-200 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
                 />
-                <p className="mt-1.5 text-xs text-zinc-400">
-                  Sample active member: jordan.mercer@example.com or maya.lin@example.com
+                <p className="mt-1.5 text-[11px] text-zinc-500">
+                  Demo accounts:{' '}
+                  <button
+                    type="button"
+                    onClick={() => setEmailInput('aarav.sharma@ironpulse-demo.com')}
+                    className="underline hover:text-zinc-800"
+                  >
+                    aarav.sharma@ironpulse-demo.com
+                  </button>{' '}
+                  or{' '}
+                  <button
+                    type="button"
+                    onClick={() => setEmailInput('sofia.alvarez@ironpulse-demo.com')}
+                    className="underline hover:text-zinc-800"
+                  >
+                    sofia.alvarez@ironpulse-demo.com
+                  </button>
                 </p>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setBookingTarget(null)}
-                  className="rounded-lg border border-white/15 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/5"
+                  onClick={() => setBookingSession(null)}
+                  className="rounded border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
-                  Cancel
+                  Close
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                  disabled={bookingLoading}
+                  className="rounded bg-orange-600 px-5 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50"
                 >
-                  {submitting ? 'Confirming...' : 'Confirm Booking'}
+                  {bookingLoading ? 'Confirming...' : 'Confirm Reservation'}
                 </button>
               </div>
             </form>
@@ -330,4 +335,4 @@ export const TrainersAndClassesView: React.FC<TrainersAndClassesViewProps> = ({
       )}
     </div>
   );
-};
+}
