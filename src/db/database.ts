@@ -66,25 +66,45 @@ async function getEngine(): Promise<
   }
 
   // Zero-config embedded PostgreSQL (PGlite) when DATABASE_URL is not set
-  if (!pgLite) {
-    if (!fs.existsSync(path.dirname(PGLITE_DATA_DIR))) {
-      fs.mkdirSync(path.dirname(PGLITE_DATA_DIR), { recursive: true });
-    }
-    pgLite = new PGlite(PGLITE_DATA_DIR);
-  }
   if (!initPromise) {
     initPromise = (async () => {
-      await pgLite!.waitReady;
-      await ensureSchemaAndSeed(
-        async (sql) => {
-          await pgLite!.exec(sql);
-        },
-        (sql, params) => pgLite!.query(sql, params)
-      );
+      try {
+        if (!fs.existsSync(path.dirname(PGLITE_DATA_DIR))) {
+          fs.mkdirSync(path.dirname(PGLITE_DATA_DIR), { recursive: true });
+        }
+
+        const runWithPglite = async (instance: PGlite) => {
+          await instance.waitReady;
+          await ensureSchemaAndSeed(
+            async (sql) => {
+              await instance.exec(sql);
+            },
+            (sql, params) => instance.query(sql, params)
+          );
+          pgLite = instance;
+        };
+
+        try {
+          await runWithPglite(new PGlite(PGLITE_DATA_DIR));
+        } catch (diskErr) {
+          console.warn('PGlite disk data directory failed to initialize, recreating clean .pgdata:', diskErr);
+          try {
+            fs.rmSync(PGLITE_DATA_DIR, { recursive: true, force: true });
+            await runWithPglite(new PGlite(PGLITE_DATA_DIR));
+          } catch (retryErr) {
+            console.warn('PGlite clean disk init failed, falling back to in-memory PGlite:', retryErr);
+            await runWithPglite(new PGlite());
+          }
+        }
+      } catch (err) {
+        pgLite = null;
+        initPromise = null;
+        throw err;
+      }
     })();
   }
   await initPromise;
-  return { kind: 'pglite', db: pgLite };
+  return { kind: 'pglite', db: pgLite! };
 }
 
 export async function initDatabase(): Promise<void> {
