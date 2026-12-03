@@ -1,0 +1,6 @@
+{
+  "name": "IronLedger — Gym Membership & Operations DBMS",
+  "description": "3NF relational SQL database micro-project for gym membership, attendance, billing transactions, trainer scheduling, and live SQL analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
