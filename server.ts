@@ -1,833 +1,769 @@
+import 'dotenv/config';
 import express from 'express';
-import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import {
-  getDb,
-  getReadOnlyDb,
-  resetDatabase,
-  validateReadOnlySql,
-  SCHEMA_PATH,
-  SEED_PATH,
-} from './src/db/database.ts';
-import { SQL_PRESETS } from './src/db/presets.ts';
+import { initDatabase, query, queryOne, withTransaction } from './src/db/database.ts';
 
 const PORT = 3000;
 const app = express();
 app.use(express.json());
 
-// Initialize database at boot
-getDb();
-
-function mapSqliteError(err: unknown): { status: number; message: string } {
+function mapPgError(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : String(err);
   if (
-    msg.includes('UNIQUE constraint failed') ||
-    msg.includes('Trainer schedule conflict') ||
-    msg.includes('Payment rejected') ||
-    msg.includes('Invalid check-out timestamp')
+    msg.includes('unique constraint') ||
+    msg.includes('duplicate key') ||
+    msg.includes('Session capacity reached')
   ) {
     return { status: 409, message: msg };
   }
-  if (msg.includes('CHECK constraint failed') || msg.includes('NOT NULL constraint failed')) {
+  if (msg.includes('violates check constraint') || msg.includes('violates not-null constraint')) {
     return { status: 400, message: msg };
   }
-  if (msg.includes('FOREIGN KEY constraint failed')) {
-    return { status: 400, message: `Referential integrity error: ${msg}` };
+  if (msg.includes('violates foreign key constraint')) {
+    return { status: 400, message: 'Referenced record does not exist.' };
   }
-  return { status: 500, message: 'Database operation failed.' };
+  return { status: 500, message: 'Database request failed. Please try again.' };
 }
 
-// ---------------------------------------------------------------------------
-// 1. Dashboard & Analytics Overview (Powered by SQL Views & Aggregations)
-// ---------------------------------------------------------------------------
-app.get('/api/dashboard', (_req, res) => {
+function generateTransactionRef(prefix = 'TXN-IP'): string {
+  const suffix = Math.floor(100000 + Math.random() * 900000);
+  return `${prefix}-${Date.now().toString().slice(-5)}-${suffix}`;
+}
+
+// ===========================================================================
+// A. PUBLIC & MEMBER ENDPOINTS
+// ===========================================================================
+
+// 1. Membership Plans
+app.get('/api/plans', async (_req, res) => {
   try {
-    const db = getDb();
-
-    const kpis = db
-      .prepare(`
-        SELECT
-          (SELECT COUNT(*) FROM members) AS total_members,
-          (SELECT COUNT(*) FROM subscriptions WHERE status = 'Active') AS active_subscriptions,
-          (SELECT ROUND(COALESCE(SUM(p.monthly_fee), 0), 2)
-           FROM subscriptions s
-           INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-           WHERE s.status = 'Active') AS active_mrr,
-          (SELECT ROUND(COALESCE(SUM(amount_paid), 0), 2)
-           FROM payments
-           WHERE payment_status = 'Completed' AND strftime('%Y-%m', payment_date) = '2026-11') AS nov_revenue,
-          (SELECT ROUND(COALESCE(SUM(amount_paid), 0), 2)
-           FROM payments
-           WHERE payment_status = 'Completed') AS total_settled_revenue,
-          (SELECT COUNT(*) FROM v_churn_risk_members) AS at_risk_count,
-          (SELECT COUNT(*) FROM equipment_maintenance WHERE condition_status != 'Operational') AS equipment_attention_count
-      `)
-      .get();
-
-    const monthlyRevenue = db
-      .prepare(`
-        SELECT
-          billing_month,
-          ROUND(SUM(total_revenue), 2) AS month_total,
-          SUM(payment_count) AS invoice_count
-        FROM v_monthly_revenue_by_plan
-        GROUP BY billing_month
-        ORDER BY billing_month ASC
-      `)
-      .all();
-
-    const revenueByPlan = db
-      .prepare(`
-        SELECT
-          p.plan_name,
-          p.tier_level,
-          p.monthly_fee,
-          COUNT(DISTINCT CASE WHEN s.status = 'Active' THEN s.subscription_id END) AS active_subscribers,
-          ROUND(COALESCE(SUM(CASE WHEN pay.payment_status = 'Completed' THEN pay.amount_paid ELSE 0 END), 0), 2) AS total_revenue
-        FROM membership_plans p
-        LEFT JOIN subscriptions s ON p.plan_id = s.plan_id
-        LEFT JOIN payments pay ON s.subscription_id = pay.subscription_id
-        GROUP BY p.plan_id, p.plan_name, p.tier_level, p.monthly_fee
-        ORDER BY total_revenue DESC
-      `)
-      .all();
-
-    const peakHours = db
-      .prepare(`
-        SELECT
-          strftime('%H', check_in_at) AS hour_24,
-          strftime('%H:00', check_in_at) AS hour_label,
-          COUNT(*) AS visits
-        FROM attendance_logs
-        GROUP BY strftime('%H', check_in_at)
-        ORDER BY hour_24 ASC
-      `)
-      .all();
-
-    const trainerWorkload = db
-      .prepare(`SELECT * FROM v_trainer_workload ORDER BY active_clients DESC, trainer_name ASC`)
-      .all();
-
-    const churnRisk = db
-      .prepare(`SELECT * FROM v_churn_risk_members ORDER BY days_until_expiry ASC, days_since_last_visit DESC`)
-      .all();
-
-    const zoneDistribution = db
-      .prepare(`
-        SELECT
-          zone_accessed AS zone,
-          COUNT(*) AS check_ins,
-          COUNT(DISTINCT member_id) AS unique_members
-        FROM attendance_logs
-        GROUP BY zone_accessed
-        ORDER BY check_ins DESC
-      `)
-      .all();
-
-    res.json({
-      kpis,
-      monthlyRevenue,
-      revenueByPlan,
-      peakHours,
-      trainerWorkload,
-      churnRisk,
-      zoneDistribution,
-    });
-  } catch (err) {
-    console.error('Dashboard query error:', err);
-    res.status(500).json({ error: 'Failed to load dashboard analytics.' });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 2. Members, Plans & Trainers CRUD
-// ---------------------------------------------------------------------------
-app.get('/api/plans', (_req, res) => {
-  try {
-    const db = getDb();
-    const plans = db.prepare('SELECT * FROM membership_plans ORDER BY monthly_fee ASC').all();
+    const plans = await query(`
+      SELECT
+        plan_id,
+        plan_name,
+        duration_days,
+        price::FLOAT AS price,
+        personal_training_sessions,
+        description
+      FROM membership_plans
+      ORDER BY price ASC
+    `);
     res.json(plans);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load plans.' });
+    console.error('Failed to fetch plans:', err);
+    res.status(500).json({ error: 'Unable to load membership plans.' });
   }
 });
 
-app.get('/api/trainers', (_req, res) => {
+// 2. Trainers & Live Class Schedule
+app.get('/api/trainers', async (_req, res) => {
   try {
-    const db = getDb();
-    const trainers = db.prepare('SELECT * FROM v_trainer_workload ORDER BY trainer_id ASC').all();
+    const trainers = await query(`
+      SELECT
+        t.trainer_id,
+        t.full_name,
+        t.specialty,
+        t.email,
+        t.hourly_rate::FLOAT AS hourly_rate,
+        COALESCE(w.total_sessions, 0)::INTEGER AS total_sessions,
+        COALESCE(w.total_bookings, 0)::INTEGER AS total_bookings
+      FROM trainers t
+      LEFT JOIN vw_trainer_workload w ON t.trainer_id = w.trainer_id
+      ORDER BY t.trainer_id ASC
+    `);
     res.json(trainers);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load trainers.' });
+    console.error('Failed to fetch trainers:', err);
+    res.status(500).json({ error: 'Unable to load trainer roster.' });
   }
 });
 
-app.get('/api/members', (req, res) => {
+app.get('/api/sessions', async (_req, res) => {
   try {
-    const db = getDb();
-    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-    const status = typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const sessions = await query(`
+      SELECT
+        ws.session_id,
+        ws.trainer_id,
+        t.full_name AS trainer_name,
+        t.specialty AS trainer_specialty,
+        ws.title,
+        TO_CHAR(ws.session_date, 'YYYY-MM-DD') AS session_date,
+        TO_CHAR(ws.start_time, 'HH24:MI') AS start_time,
+        TO_CHAR(ws.end_time, 'HH24:MI') AS end_time,
+        ws.max_capacity,
+        COUNT(sb.booking_id)::INTEGER AS booked_count,
+        GREATEST(ws.max_capacity - COUNT(sb.booking_id)::INTEGER, 0) AS spots_remaining
+      FROM workout_sessions ws
+      INNER JOIN trainers t ON ws.trainer_id = t.trainer_id
+      LEFT JOIN session_bookings sb ON ws.session_id = sb.session_id
+      WHERE ws.session_date >= CURRENT_DATE
+      GROUP BY ws.session_id, t.trainer_id, t.full_name, t.specialty
+      ORDER BY ws.session_date ASC, ws.start_time ASC
+    `);
+    res.json(sessions);
+  } catch (err) {
+    console.error('Failed to fetch sessions:', err);
+    res.status(500).json({ error: 'Unable to load class schedule.' });
+  }
+});
 
-    let sql = `
+// 3. Join Now Sign-Up Flow (Atomic Transaction: Member + Subscription + Payment)
+app.post('/api/join', async (req, res) => {
+  const {
+    full_name,
+    email,
+    phone,
+    date_of_birth,
+    emergency_contact,
+    plan_id,
+    payment_method,
+  } = req.body ?? {};
+
+  if (!full_name || !email || !phone || !date_of_birth || !emergency_contact || !plan_id) {
+    return res.status(400).json({ error: 'Please complete all required membership fields.' });
+  }
+
+  try {
+    const result = await withTransaction(async (tx) => {
+      const planRes = await tx.query<{
+        plan_id: number;
+        plan_name: string;
+        duration_days: number;
+        price: number;
+      }>(
+        `SELECT plan_id, plan_name, duration_days, price::FLOAT AS price
+         FROM membership_plans
+         WHERE plan_id = $1`,
+        [Number(plan_id)]
+      );
+      const plan = planRes.rows[0];
+      if (!plan) {
+        throw Object.assign(new Error('Selected membership plan does not exist.'), { httpStatus: 400 });
+      }
+
+      const memberRes = await tx.query<{ member_id: number; full_name: string; email: string }>(
+        `INSERT INTO members (full_name, email, phone, date_of_birth, join_date, emergency_contact)
+         VALUES ($1, $2, $3, $4::DATE, CURRENT_DATE, $5)
+         RETURNING member_id, full_name, email`,
+        [
+          String(full_name).trim(),
+          String(email).trim().toLowerCase(),
+          String(phone).trim(),
+          String(date_of_birth).trim(),
+          String(emergency_contact).trim(),
+        ]
+      );
+      const member = memberRes.rows[0];
+
+      const subRes = await tx.query<{
+        subscription_id: number;
+        start_date: string;
+        end_date: string;
+      }>(
+        `INSERT INTO subscriptions (member_id, plan_id, start_date, end_date, status)
+         VALUES ($1, $2, CURRENT_DATE, CURRENT_DATE + ($3 * INTERVAL '1 day'), 'Active')
+         RETURNING subscription_id, TO_CHAR(start_date, 'YYYY-MM-DD') AS start_date, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date`,
+        [member.member_id, plan.plan_id, plan.duration_days]
+      );
+      const sub = subRes.rows[0];
+
+      const txRef = generateTransactionRef('TXN-JOIN');
+      await tx.query(
+        `INSERT INTO payments (subscription_id, amount, payment_method, payment_date, transaction_ref)
+         VALUES ($1, $2, $3, NOW(), $4)`,
+        [sub.subscription_id, plan.price, String(payment_method || 'Card'), txRef]
+      );
+
+      return {
+        member_id: member.member_id,
+        full_name: member.full_name,
+        email: member.email,
+        plan_name: plan.plan_name,
+        amount_paid: plan.price,
+        start_date: sub.start_date,
+        end_date: sub.end_date,
+        transaction_ref: txRef,
+      };
+    });
+
+    res.status(201).json(result);
+  } catch (err: unknown) {
+    if (err instanceof Error && 'httpStatus' in err) {
+      return res.status(Number((err as { httpStatus: number }).httpStatus)).json({ error: err.message });
+    }
+    const mapped = mapPgError(err);
+    if (mapped.status === 409 && mapped.message.includes('members_email_key')) {
+      return res.status(409).json({
+        error: 'An account with this email already exists. Use the Member Portal to manage your plan.',
+      });
+    }
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
+// 4. Book a Workout Session (Capacity enforced by PostgreSQL trigger trg_enforce_session_capacity)
+app.post('/api/sessions/:id/book', async (req, res) => {
+  const sessionId = Number(req.params.id);
+  const { email } = req.body ?? {};
+  if (!Number.isInteger(sessionId) || !email) {
+    return res.status(400).json({ error: 'Please enter your registered member email to reserve a spot.' });
+  }
+
+  try {
+    const member = await queryOne<{ member_id: number; full_name: string }>(
+      `SELECT member_id, full_name FROM members WHERE LOWER(email) = LOWER($1)`,
+      [String(email).trim()]
+    );
+    if (!member) {
+      return res.status(404).json({
+        error: 'No member found with that email. Join a membership plan first to reserve classes.',
+      });
+    }
+
+    const activeSub = await queryOne<{ subscription_id: number }>(
+      `SELECT subscription_id FROM subscriptions WHERE member_id = $1 AND status = 'Active' LIMIT 1`,
+      [member.member_id]
+    );
+    if (!activeSub) {
+      return res.status(403).json({
+        error: 'An active membership subscription is required to book sessions.',
+      });
+    }
+
+    const booking = await queryOne<{ booking_id: number; booked_at: string }>(
+      `INSERT INTO session_bookings (session_id, member_id)
+       VALUES ($1, $2)
+       RETURNING booking_id, TO_CHAR(booked_at, 'YYYY-MM-DD HH24:MI') AS booked_at`,
+      [sessionId, member.member_id]
+    );
+
+    res.status(201).json({
+      booking_id: booking?.booking_id,
+      member_name: member.full_name,
+      booked_at: booking?.booked_at,
+    });
+  } catch (err) {
+    const mapped = mapPgError(err);
+    if (mapped.message.includes('session_bookings_session_id_member_id_key')) {
+      return res.status(409).json({ error: 'You are already enrolled in this session.' });
+    }
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
+// 5. Member Portal (Lookup by Email + Self Check-In)
+app.get('/api/portal', async (req, res) => {
+  const email = typeof req.query.email === 'string' ? req.query.email.trim() : '';
+  if (!email) {
+    return res.status(400).json({ error: 'Please enter your email address.' });
+  }
+
+  try {
+    const member = await queryOne<{
+      member_id: number;
+      full_name: string;
+      email: string;
+      phone: string;
+      join_date: string;
+      emergency_contact: string;
+    }>(
+      `SELECT
+         member_id,
+         full_name,
+         email,
+         phone,
+         TO_CHAR(join_date, 'YYYY-MM-DD') AS join_date,
+         emergency_contact
+       FROM members
+       WHERE LOWER(email) = LOWER($1)`,
+      [email]
+    );
+
+    if (!member) {
+      return res.status(404).json({ error: 'No membership account found for that email address.' });
+    }
+
+    const subscription = await queryOne(
+      `SELECT
+         s.subscription_id,
+         p.plan_id,
+         p.plan_name,
+         p.price::FLOAT AS price,
+         p.personal_training_sessions,
+         TO_CHAR(s.start_date, 'YYYY-MM-DD') AS start_date,
+         TO_CHAR(s.end_date, 'YYYY-MM-DD') AS end_date,
+         (s.end_date - CURRENT_DATE)::INTEGER AS days_remaining,
+         s.status
+       FROM subscriptions s
+       INNER JOIN membership_plans p ON s.plan_id = p.plan_id
+       WHERE s.member_id = $1
+       ORDER BY CASE s.status WHEN 'Active' THEN 1 WHEN 'Pending' THEN 2 ELSE 3 END, s.end_date DESC
+       LIMIT 1`,
+      [member.member_id]
+    );
+
+    const payments = await query(
+      `SELECT
+         pay.payment_id,
+         pay.amount::FLOAT AS amount,
+         pay.payment_method,
+         TO_CHAR(pay.payment_date, 'YYYY-MM-DD') AS payment_date,
+         pay.transaction_ref,
+         p.plan_name
+       FROM payments pay
+       INNER JOIN subscriptions s ON pay.subscription_id = s.subscription_id
+       INNER JOIN membership_plans p ON s.plan_id = p.plan_id
+       WHERE s.member_id = $1
+       ORDER BY pay.payment_date DESC`,
+      [member.member_id]
+    );
+
+    const bookings = await query(
+      `SELECT
+         sb.booking_id,
+         ws.session_id,
+         ws.title,
+         t.full_name AS trainer_name,
+         TO_CHAR(ws.session_date, 'YYYY-MM-DD') AS session_date,
+         TO_CHAR(ws.start_time, 'HH24:MI') AS start_time,
+         TO_CHAR(ws.end_time, 'HH24:MI') AS end_time
+       FROM session_bookings sb
+       INNER JOIN workout_sessions ws ON sb.session_id = ws.session_id
+       INNER JOIN trainers t ON ws.trainer_id = t.trainer_id
+       WHERE sb.member_id = $1 AND ws.session_date >= CURRENT_DATE
+       ORDER BY ws.session_date ASC, ws.start_time ASC`,
+      [member.member_id]
+    );
+
+    const attendance = await query(
+      `SELECT
+         log_id,
+         TO_CHAR(check_in_time, 'YYYY-MM-DD HH24:MI') AS check_in_time,
+         TO_CHAR(check_out_time, 'YYYY-MM-DD HH24:MI') AS check_out_time
+       FROM attendance_logs
+       WHERE member_id = $1
+       ORDER BY check_in_time DESC
+       LIMIT 10`,
+      [member.member_id]
+    );
+
+    res.json({ member, subscription, payments, bookings, attendance });
+  } catch (err) {
+    console.error('Portal lookup failed:', err);
+    res.status(500).json({ error: 'Unable to load member portal.' });
+  }
+});
+
+app.post('/api/portal/checkin', async (req, res) => {
+  const { member_id } = req.body ?? {};
+  const memberId = Number(member_id);
+  if (!Number.isInteger(memberId)) {
+    return res.status(400).json({ error: 'Valid member_id is required.' });
+  }
+
+  try {
+    const openLog = await queryOne<{ log_id: number }>(
+      `SELECT log_id FROM attendance_logs WHERE member_id = $1 AND check_out_time IS NULL ORDER BY check_in_time DESC LIMIT 1`,
+      [memberId]
+    );
+
+    if (openLog) {
+      const updated = await queryOne<{ log_id: number; check_out_time: string }>(
+        `UPDATE attendance_logs
+         SET check_out_time = NOW()
+         WHERE log_id = $1
+         RETURNING log_id, TO_CHAR(check_out_time, 'YYYY-MM-DD HH24:MI') AS check_out_time`,
+        [openLog.log_id]
+      );
+      return res.json({ action: 'checked_out', ...updated });
+    }
+
+    const inserted = await queryOne<{ log_id: number; check_in_time: string }>(
+      `INSERT INTO attendance_logs (member_id, check_in_time)
+       VALUES ($1, NOW())
+       RETURNING log_id, TO_CHAR(check_in_time, 'YYYY-MM-DD HH24:MI') AS check_in_time`,
+      [memberId]
+    );
+    res.status(201).json({ action: 'checked_in', ...inserted });
+  } catch (err) {
+    const mapped = mapPgError(err);
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
+// ===========================================================================
+// B. STAFF / ADMIN DASHBOARD ENDPOINTS (Powered by PostgreSQL Views)
+// ===========================================================================
+
+// 1. Overview & Insights (Reads from vw_active_member_profiles, vw_monthly_revenue_by_plan, vw_trainer_workload, vw_expiring_subscriptions)
+app.get('/api/admin/overview', async (_req, res) => {
+  try {
+    const kpiRow = await queryOne<{
+      active_members: number;
+      monthly_revenue: number;
+      most_popular_plan: string;
+      most_popular_count: number;
+      expiring_count: number;
+      open_checkins: number;
+    }>(`
+      SELECT
+        (SELECT COUNT(*)::INTEGER FROM vw_active_member_profiles) AS active_members,
+        (
+          SELECT COALESCE(SUM(total_revenue), 0)::FLOAT
+          FROM vw_monthly_revenue_by_plan
+          WHERE billing_month = TO_CHAR(DATE_TRUNC('month', CURRENT_DATE), 'YYYY-MM')
+        ) AS monthly_revenue,
+        COALESCE(
+          (
+            SELECT plan_name
+            FROM vw_active_member_profiles
+            GROUP BY plan_name
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+          ),
+          'N/A'
+        ) AS most_popular_plan,
+        COALESCE(
+          (
+            SELECT COUNT(*)::INTEGER
+            FROM vw_active_member_profiles
+            GROUP BY plan_name
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+          ),
+          0
+        ) AS most_popular_count,
+        (SELECT COUNT(*)::INTEGER FROM vw_expiring_subscriptions) AS expiring_count,
+        (SELECT COUNT(*)::INTEGER FROM attendance_logs WHERE check_out_time IS NULL) AS open_checkins
+    `);
+
+    const monthlyRevenue = await query(`
+      SELECT
+        billing_month,
+        SUM(payment_count)::INTEGER AS transactions,
+        SUM(total_revenue)::FLOAT AS revenue
+      FROM vw_monthly_revenue_by_plan
+      GROUP BY billing_month
+      ORDER BY billing_month ASC
+    `);
+
+    const revenueByPlan = await query(`
+      SELECT
+        p.plan_name,
+        p.price::FLOAT AS unit_price,
+        COUNT(DISTINCT a.member_id)::INTEGER AS active_members,
+        COALESCE(SUM(m.total_revenue), 0)::FLOAT AS cumulative_revenue
+      FROM membership_plans p
+      LEFT JOIN vw_active_member_profiles a ON p.plan_id = a.plan_id
+      LEFT JOIN vw_monthly_revenue_by_plan m ON p.plan_id = m.plan_id
+      GROUP BY p.plan_id, p.plan_name, p.price
+      ORDER BY active_members DESC, cumulative_revenue DESC
+    `);
+
+    const trainerWorkload = await query(`
+      SELECT
+        trainer_id,
+        trainer_name,
+        specialty,
+        hourly_rate::FLOAT AS hourly_rate,
+        total_sessions,
+        total_bookings,
+        total_capacity_seats,
+        utilization_pct::FLOAT AS utilization_pct
+      FROM vw_trainer_workload
+      ORDER BY utilization_pct DESC, total_bookings DESC
+    `);
+
+    const expiringSoon = await query(`
+      SELECT
+        subscription_id,
+        member_id,
+        full_name,
+        email,
+        phone,
+        plan_name,
+        renewal_price::FLOAT AS renewal_price,
+        TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date,
+        days_remaining
+      FROM vw_expiring_subscriptions
+      ORDER BY days_remaining ASC, full_name ASC
+    `);
+
+    res.json({
+      kpis: kpiRow,
+      monthlyRevenue,
+      revenueByPlan,
+      trainerWorkload,
+      expiringSoon,
+    });
+  } catch (err) {
+    console.error('Admin overview failed:', err);
+    res.status(500).json({ error: 'Unable to load admin overview.' });
+  }
+});
+
+// 2. Member Directory (Search, Filter, Register Walk-In, Renew/Upgrade Transaction)
+app.get('/api/admin/members', async (req, res) => {
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const status = typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+
+  try {
+    const params: unknown[] = [];
+    const conditions: string[] = [];
+
+    if (search) {
+      params.push(`%${search}%`);
+      const idx = params.length;
+      conditions.push(`(m.full_name ILIKE $${idx} OR m.email ILIKE $${idx} OR m.phone ILIKE $${idx})`);
+    }
+
+    if (status && status !== 'All') {
+      if (status === 'Expiring') {
+        conditions.push(
+          `latest.status = 'Active' AND latest.end_date >= CURRENT_DATE AND latest.end_date <= (CURRENT_DATE + INTERVAL '7 days')`
+        );
+      } else {
+        params.push(status);
+        conditions.push(`latest.status = $${params.length}`);
+      }
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const rows = await query(
+      `
       SELECT
         m.member_id,
         m.full_name,
         m.email,
         m.phone,
-        m.date_of_birth,
-        m.gender,
+        TO_CHAR(m.join_date, 'YYYY-MM-DD') AS join_date,
         m.emergency_contact,
-        m.joined_date,
-        m.member_status,
-        s.subscription_id,
-        s.plan_id,
-        p.plan_name,
-        p.monthly_fee,
-        s.start_date,
-        s.end_date,
-        s.status AS subscription_status,
-        t.trainer_id,
-        COALESCE(t.full_name, 'Unassigned') AS trainer_name,
-        (SELECT MAX(substr(a.check_in_at, 1, 16))
-         FROM attendance_logs a
-         WHERE a.member_id = m.member_id) AS last_check_in,
-        (SELECT COUNT(*)
-         FROM attendance_logs a
-         WHERE a.member_id = m.member_id) AS total_visits
+        latest.subscription_id,
+        latest.plan_id,
+        latest.plan_name,
+        latest.price::FLOAT AS plan_price,
+        TO_CHAR(latest.start_date, 'YYYY-MM-DD') AS start_date,
+        TO_CHAR(latest.end_date, 'YYYY-MM-DD') AS end_date,
+        COALESCE(latest.status, 'None') AS subscription_status,
+        (
+          SELECT TO_CHAR(MAX(a.check_in_time), 'YYYY-MM-DD HH24:MI')
+          FROM attendance_logs a
+          WHERE a.member_id = m.member_id
+        ) AS last_check_in
       FROM members m
-      LEFT JOIN subscriptions s ON s.subscription_id = (
-        SELECT s2.subscription_id
-        FROM subscriptions s2
-        WHERE s2.member_id = m.member_id
-        ORDER BY
-          CASE s2.status
-            WHEN 'Active' THEN 1
-            WHEN 'Pending_Payment' THEN 2
-            WHEN 'Expired' THEN 3
-            ELSE 4
-          END,
-          s2.end_date DESC
+      LEFT JOIN LATERAL (
+        SELECT s.subscription_id, s.plan_id, p.plan_name, p.price, s.start_date, s.end_date, s.status
+        FROM subscriptions s
+        INNER JOIN membership_plans p ON s.plan_id = p.plan_id
+        WHERE s.member_id = m.member_id
+        ORDER BY CASE s.status WHEN 'Active' THEN 1 WHEN 'Pending' THEN 2 ELSE 3 END, s.end_date DESC
         LIMIT 1
-      )
-      LEFT JOIN membership_plans p ON s.plan_id = p.plan_id
-      LEFT JOIN trainers t ON s.assigned_trainer_id = t.trainer_id
-      WHERE 1 = 1
-    `;
-
-    const params: string[] = [];
-    if (search) {
-      sql += ` AND (m.full_name LIKE ? OR m.email LIKE ? OR m.phone LIKE ?)`;
-      const like = `%${search}%`;
-      params.push(like, like, like);
-    }
-    if (status && status !== 'All') {
-      if (status === 'Expiring') {
-        sql += ` AND s.status = 'Active' AND julianday(s.end_date) - julianday('2026-12-02') <= 14`;
-      } else {
-        sql += ` AND m.member_status = ?`;
-        params.push(status);
-      }
-    }
-
-    sql += ` ORDER BY m.member_id DESC`;
-
-    const rows = db.prepare(sql).all(...params);
-    res.json(rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load members.' });
-  }
-});
-
-app.post('/api/members', (req, res) => {
-  const { full_name, email, phone, date_of_birth, gender, emergency_contact, plan_id, trainer_id, payment_method } =
-    req.body ?? {};
-
-  if (!full_name || !email || !phone || !date_of_birth || !gender || !emergency_contact) {
-    return res.status(400).json({ error: 'All member profile fields are required.' });
-  }
-
-  const db = getDb();
-  const today = '2026-12-02';
-
-  try {
-    db.exec('BEGIN IMMEDIATE;');
-
-    const insertMember = db.prepare(`
-      INSERT INTO members (full_name, email, phone, date_of_birth, gender, emergency_contact, joined_date, member_status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'Active')
-    `);
-    const memberResult = insertMember.run(
-      String(full_name).trim(),
-      String(email).trim(),
-      String(phone).trim(),
-      String(date_of_birth).trim(),
-      String(gender).trim(),
-      String(emergency_contact).trim(),
-      today
+      ) latest ON TRUE
+      ${whereClause}
+      ORDER BY m.member_id DESC
+      `,
+      params
     );
-    const memberId = Number(memberResult.lastInsertRowid);
 
-    let subscriptionId: number | null = null;
-    if (plan_id) {
-      const plan = db
-        .prepare('SELECT plan_id, duration_days, monthly_fee FROM membership_plans WHERE plan_id = ?')
-        .get(Number(plan_id)) as { plan_id: number; duration_days: number; monthly_fee: number } | undefined;
+    res.json(rows);
+  } catch (err) {
+    console.error('Admin members query failed:', err);
+    res.status(500).json({ error: 'Unable to load member directory.' });
+  }
+});
 
+// Atomic Renew / Upgrade Plan + Record Payment
+app.post('/api/admin/renew', async (req, res) => {
+  const { member_id, plan_id, payment_method } = req.body ?? {};
+  const memberId = Number(member_id);
+  const planId = Number(plan_id);
+
+  if (!Number.isInteger(memberId) || !Number.isInteger(planId)) {
+    return res.status(400).json({ error: 'Valid member and plan are required.' });
+  }
+
+  try {
+    const result = await withTransaction(async (tx) => {
+      const planRes = await tx.query<{ plan_id: number; plan_name: string; duration_days: number; price: number }>(
+        `SELECT plan_id, plan_name, duration_days, price::FLOAT AS price
+         FROM membership_plans
+         WHERE plan_id = $1`,
+        [planId]
+      );
+      const plan = planRes.rows[0];
       if (!plan) {
-        db.exec('ROLLBACK;');
-        return res.status(400).json({ error: 'Selected membership plan does not exist.' });
+        throw Object.assign(new Error('Membership plan not found.'), { httpStatus: 404 });
       }
 
-      const endDateRow = db
-        .prepare("SELECT date(?, '+' || ? || ' days') AS end_date")
-        .get(today, plan.duration_days) as { end_date: string };
-
-      const subResult = db
-        .prepare(`
-          INSERT INTO subscriptions (member_id, plan_id, assigned_trainer_id, start_date, end_date, status, auto_renew)
-          VALUES (?, ?, ?, ?, ?, 'Active', 1)
-        `)
-        .run(memberId, plan.plan_id, trainer_id ? Number(trainer_id) : null, today, endDateRow.end_date);
-
-      subscriptionId = Number(subResult.lastInsertRowid);
-
-      const invoiceRef = `INV-202612-${String(Date.now()).slice(-4)}-${memberId}`;
-      db.prepare(`
-        INSERT INTO payments (subscription_id, amount_paid, payment_date, payment_method, invoice_ref, payment_status)
-        VALUES (?, ?, ?, ?, ?, 'Completed')
-      `).run(subscriptionId, plan.monthly_fee, today, payment_method || 'UPI', invoiceRef);
-    }
-
-    db.exec('COMMIT;');
-    res.status(201).json({ member_id: memberId, subscription_id: subscriptionId });
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore if already rolled back
-    }
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
-
-app.patch('/api/members/:id/status', (req, res) => {
-  const memberId = Number(req.params.id);
-  const { member_status } = req.body ?? {};
-  if (!Number.isInteger(memberId) || !member_status) {
-    return res.status(400).json({ error: 'Invalid member ID or status.' });
-  }
-  try {
-    const db = getDb();
-    const result = db
-      .prepare('UPDATE members SET member_status = ? WHERE member_id = ?')
-      .run(String(member_status), memberId);
-    if (result.changes === 0) {
-      return res.status(404).json({ error: 'Member not found.' });
-    }
-    res.json({ updated: true });
-  } catch (err) {
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 3. Subscriptions & Atomic Payment Transactions
-// ---------------------------------------------------------------------------
-app.get('/api/subscriptions', (_req, res) => {
-  try {
-    const db = getDb();
-    const rows = db
-      .prepare(`
-        SELECT
-          s.subscription_id,
-          s.member_id,
-          m.full_name AS member_name,
-          s.plan_id,
-          p.plan_name,
-          p.monthly_fee,
-          p.duration_days,
-          s.assigned_trainer_id,
-          COALESCE(t.full_name, 'Unassigned') AS trainer_name,
-          s.start_date,
-          s.end_date,
-          s.status,
-          s.auto_renew
-        FROM subscriptions s
-        INNER JOIN members m ON s.member_id = m.member_id
-        INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-        LEFT JOIN trainers t ON s.assigned_trainer_id = t.trainer_id
-        ORDER BY s.subscription_id DESC
-      `)
-      .all();
-    res.json(rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load subscriptions.' });
-  }
-});
-
-app.post('/api/subscriptions', (req, res) => {
-  const { member_id, plan_id, assigned_trainer_id, start_date, auto_renew, status } = req.body ?? {};
-  if (!member_id || !plan_id) {
-    return res.status(400).json({ error: 'member_id and plan_id are required.' });
-  }
-
-  const db = getDb();
-  const start = start_date || '2026-12-02';
-
-  try {
-    const plan = db
-      .prepare('SELECT duration_days FROM membership_plans WHERE plan_id = ?')
-      .get(Number(plan_id)) as { duration_days: number } | undefined;
-
-    if (!plan) {
-      return res.status(400).json({ error: 'Membership plan not found.' });
-    }
-
-    const endRow = db
-      .prepare("SELECT date(?, '+' || ? || ' days') AS end_date")
-      .get(start, plan.duration_days) as { end_date: string };
-
-    const result = db
-      .prepare(`
-        INSERT INTO subscriptions (member_id, plan_id, assigned_trainer_id, start_date, end_date, status, auto_renew)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        Number(member_id),
-        Number(plan_id),
-        assigned_trainer_id ? Number(assigned_trainer_id) : null,
-        start,
-        endRow.end_date,
-        status || 'Pending_Payment',
-        auto_renew ? 1 : 0
+      // Close out previous active/pending subscriptions before issuing the renewed/upgraded subscription
+      await tx.query(
+        `UPDATE subscriptions
+         SET status = 'Expired'
+         WHERE member_id = $1 AND status IN ('Active', 'Pending')`,
+        [memberId]
       );
 
-    res.status(201).json({ subscription_id: Number(result.lastInsertRowid), end_date: endRow.end_date });
-  } catch (err) {
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
-
-app.get('/api/payments', (_req, res) => {
-  try {
-    const db = getDb();
-    const payments = db
-      .prepare(`
-        SELECT
-          pay.payment_id,
-          pay.subscription_id,
-          m.full_name AS member_name,
-          p.plan_name,
-          pay.amount_paid,
-          pay.payment_date,
-          pay.payment_method,
-          pay.invoice_ref,
-          pay.payment_status,
-          s.status AS subscription_status,
-          s.end_date AS subscription_end_date
-        FROM payments pay
-        INNER JOIN subscriptions s ON pay.subscription_id = s.subscription_id
-        INNER JOIN members m ON s.member_id = m.member_id
-        INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-        ORDER BY pay.payment_date DESC, pay.payment_id DESC
-      `)
-      .all();
-    res.json(payments);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load payments.' });
-  }
-});
-
-// Atomic Transaction: Insert Payment + Activate/Extend Subscription
-app.post('/api/payments', (req, res) => {
-  const { subscription_id, amount_paid, payment_method, extend_days } = req.body ?? {};
-  const subId = Number(subscription_id);
-  const amount = Number(amount_paid);
-  const daysToExtend = Number.isFinite(Number(extend_days)) ? Number(extend_days) : 30;
-
-  if (!Number.isInteger(subId) || !Number.isFinite(amount)) {
-    return res.status(400).json({ error: 'Valid subscription_id and amount_paid are required.' });
-  }
-
-  const db = getDb();
-  const today = '2026-12-02';
-  const invoiceRef = `INV-TX-${Date.now().toString().slice(-6)}`;
-
-  try {
-    db.exec('BEGIN IMMEDIATE;');
-
-    const sub = db
-      .prepare(`
-        SELECT s.subscription_id, s.status, s.end_date, p.duration_days
-        FROM subscriptions s
-        INNER JOIN membership_plans p ON s.plan_id = p.plan_id
-        WHERE s.subscription_id = ?
-      `)
-      .get(subId) as { subscription_id: number; status: string; end_date: string; duration_days: number } | undefined;
-
-    if (!sub) {
-      db.exec('ROLLBACK;');
-      return res.status(404).json({ error: 'Subscription not found. Transaction rolled back.' });
-    }
-
-    const payRes = db
-      .prepare(`
-        INSERT INTO payments (subscription_id, amount_paid, payment_date, payment_method, invoice_ref, payment_status)
-        VALUES (?, ?, ?, ?, ?, 'Completed')
-      `)
-      .run(subId, amount, today, String(payment_method || 'UPI'), invoiceRef);
-
-    const extension = daysToExtend > 0 ? daysToExtend : sub.duration_days;
-    const baseDate = sub.end_date > today ? sub.end_date : today;
-    const newEndRow = db
-      .prepare("SELECT date(?, '+' || ? || ' days') AS new_end")
-      .get(baseDate, extension) as { new_end: string };
-
-    db.prepare(`
-      UPDATE subscriptions
-      SET status = 'Active',
-          end_date = ?
-      WHERE subscription_id = ?
-    `).run(newEndRow.new_end, subId);
-
-    db.exec('COMMIT;');
-
-    res.status(201).json({
-      payment_id: Number(payRes.lastInsertRowid),
-      invoice_ref: invoiceRef,
-      new_end_date: newEndRow.new_end,
-      transaction_steps: [
-        'BEGIN IMMEDIATE;',
-        `INSERT INTO payments (subscription_id=${subId}, amount_paid=${amount}, method='${payment_method || 'UPI'}', invoice_ref='${invoiceRef}')`,
-        `UPDATE subscriptions SET status='Active', end_date='${newEndRow.new_end}' WHERE subscription_id=${subId}`,
-        'COMMIT;',
-      ],
-    });
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // already rolled back
-    }
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({
-      error: `${mapped.message} (Transaction rolled back cleanly)`,
-    });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 4. Attendance Logs (Check-In / Check-Out + Trigger Validation)
-// ---------------------------------------------------------------------------
-app.get('/api/attendance', (_req, res) => {
-  try {
-    const db = getDb();
-    const logs = db
-      .prepare(`
-        SELECT
-          a.attendance_id,
-          a.member_id,
-          m.full_name AS member_name,
-          a.check_in_at,
-          a.check_out_at,
-          a.zone_accessed
-        FROM attendance_logs a
-        INNER JOIN members m ON a.member_id = m.member_id
-        ORDER BY a.check_in_at DESC, a.attendance_id DESC
-        LIMIT 80
-      `)
-      .all();
-    res.json(logs);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load attendance logs.' });
-  }
-});
-
-app.post('/api/attendance', (req, res) => {
-  const { member_id, zone_accessed, check_in_at } = req.body ?? {};
-  if (!member_id || !zone_accessed) {
-    return res.status(400).json({ error: 'member_id and zone_accessed are required.' });
-  }
-  const timestamp = check_in_at || '2026-12-02 19:15';
-  try {
-    const db = getDb();
-    const result = db
-      .prepare(`
-        INSERT INTO attendance_logs (member_id, check_in_at, zone_accessed)
-        VALUES (?, ?, ?)
-      `)
-      .run(Number(member_id), String(timestamp), String(zone_accessed));
-    res.status(201).json({ attendance_id: Number(result.lastInsertRowid) });
-  } catch (err) {
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
-
-app.patch('/api/attendance/:id/checkout', (req, res) => {
-  const attendanceId = Number(req.params.id);
-  const { check_out_at } = req.body ?? {};
-  if (!Number.isInteger(attendanceId)) {
-    return res.status(400).json({ error: 'Invalid attendance ID.' });
-  }
-  const outTime = check_out_at || '2026-12-02 20:30';
-  try {
-    const db = getDb();
-    const result = db
-      .prepare('UPDATE attendance_logs SET check_out_at = ? WHERE attendance_id = ?')
-      .run(String(outTime), attendanceId);
-    if (result.changes === 0) {
-      return res.status(404).json({ error: 'Attendance record not found.' });
-    }
-    res.json({ updated: true, check_out_at: outTime });
-  } catch (err) {
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 5. Trainer Workout Sessions (Demonstrates Overlap Prevention Trigger)
-// ---------------------------------------------------------------------------
-app.get('/api/sessions', (_req, res) => {
-  try {
-    const db = getDb();
-    const sessions = db
-      .prepare(`
-        SELECT
-          ws.session_id,
-          ws.trainer_id,
-          t.full_name AS trainer_name,
-          ws.member_id,
-          m.full_name AS member_name,
-          ws.session_date,
-          ws.start_time,
-          ws.end_time,
-          ws.focus_area,
-          ws.session_status
-        FROM workout_sessions ws
-        INNER JOIN trainers t ON ws.trainer_id = t.trainer_id
-        INNER JOIN members m ON ws.member_id = m.member_id
-        ORDER BY ws.session_date DESC, ws.start_time ASC
-      `)
-      .all();
-    res.json(sessions);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load workout sessions.' });
-  }
-});
-
-app.post('/api/sessions', (req, res) => {
-  const { trainer_id, member_id, session_date, start_time, end_time, focus_area } = req.body ?? {};
-  if (!trainer_id || !member_id || !session_date || !start_time || !end_time || !focus_area) {
-    return res.status(400).json({ error: 'All workout session fields are required.' });
-  }
-
-  try {
-    const db = getDb();
-    const result = db
-      .prepare(`
-        INSERT INTO workout_sessions (trainer_id, member_id, session_date, start_time, end_time, focus_area, session_status)
-        VALUES (?, ?, ?, ?, ?, ?, 'Scheduled')
-      `)
-      .run(
-        Number(trainer_id),
-        Number(member_id),
-        String(session_date),
-        String(start_time),
-        String(end_time),
-        String(focus_area).trim()
+      const subRes = await tx.query<{ subscription_id: number; end_date: string }>(
+        `INSERT INTO subscriptions (member_id, plan_id, start_date, end_date, status)
+         VALUES ($1, $2, CURRENT_DATE, CURRENT_DATE + ($3 * INTERVAL '1 day'), 'Active')
+         RETURNING subscription_id, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date`,
+        [memberId, plan.plan_id, plan.duration_days]
       );
-    res.status(201).json({ session_id: Number(result.lastInsertRowid) });
-  } catch (err) {
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
+      const sub = subRes.rows[0];
 
-// ---------------------------------------------------------------------------
-// 6. Equipment Maintenance
-// ---------------------------------------------------------------------------
-app.get('/api/equipment', (_req, res) => {
-  try {
-    const db = getDb();
-    const rows = db.prepare('SELECT * FROM equipment_maintenance ORDER BY next_service_due ASC').all();
-    res.json(rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load equipment.' });
-  }
-});
+      const txRef = generateTransactionRef('TXN-REN');
+      await tx.query(
+        `INSERT INTO payments (subscription_id, amount, payment_method, payment_date, transaction_ref)
+         VALUES ($1, $2, $3, NOW(), $4)`,
+        [sub.subscription_id, plan.price, String(payment_method || 'Card'), txRef]
+      );
 
-app.patch('/api/equipment/:id', (req, res) => {
-  const id = Number(req.params.id);
-  const { condition_status } = req.body ?? {};
-  if (!Number.isInteger(id) || !condition_status) {
-    return res.status(400).json({ error: 'Invalid equipment ID or condition_status.' });
-  }
-  try {
-    const db = getDb();
-    const result = db
-      .prepare(`
-        UPDATE equipment_maintenance
-        SET condition_status = ?,
-            last_service_date = CASE WHEN ? = 'Operational' THEN '2026-12-02' ELSE last_service_date END,
-            next_service_due = CASE WHEN ? = 'Operational' THEN date('2026-12-02', '+90 days') ELSE next_service_due END
-        WHERE equipment_id = ?
-      `)
-      .run(String(condition_status), String(condition_status), String(condition_status), id);
-    if (result.changes === 0) {
-      return res.status(404).json({ error: 'Equipment record not found.' });
-    }
-    res.json({ updated: true });
-  } catch (err) {
-    const mapped = mapSqliteError(err);
-    res.status(mapped.status).json({ error: mapped.message });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 7. DBMS Lab: Schema Introspection, Presets, Read-Only Query Runner, Reset
-// ---------------------------------------------------------------------------
-app.get('/api/dbms/schema', (_req, res) => {
-  try {
-    const db = getDb();
-    const tablesRaw = db
-      .prepare(`
-        SELECT name, sql
-        FROM sqlite_master
-        WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-        ORDER BY name ASC
-      `)
-      .all() as Array<{ name: string; sql: string }>;
-
-    const tables = tablesRaw.map((t) => {
-      const safeName = t.name.replace(/"/g, '""');
-      const columns = db.prepare(`PRAGMA table_info("${safeName}")`).all();
-      const foreignKeys = db.prepare(`PRAGMA foreign_key_list("${safeName}")`).all();
-      const indexes = db.prepare(`PRAGMA index_list("${safeName}")`).all();
-      const countRow = db.prepare(`SELECT COUNT(*) AS row_count FROM "${safeName}"`).get() as { row_count: number };
       return {
-        name: t.name,
-        sql: t.sql,
-        rowCount: countRow.row_count,
-        columns,
-        foreignKeys,
-        indexes,
+        subscription_id: sub.subscription_id,
+        plan_name: plan.plan_name,
+        end_date: sub.end_date,
+        amount: plan.price,
+        transaction_ref: txRef,
       };
     });
 
-    const views = db
-      .prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name ASC`)
-      .all();
-    const triggers = db
-      .prepare(`SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name ASC`)
-      .all();
-    const indexes = db
-      .prepare(`SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name ASC`)
-      .all();
-
-    const fullSchemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
-
-    res.json({
-      tables,
-      views,
-      triggers,
-      indexes,
-      fullSchemaSql,
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to introspect database schema.' });
-  }
-});
-
-app.get('/api/dbms/presets', (_req, res) => {
-  res.json(SQL_PRESETS);
-});
-
-app.post('/api/dbms/query', (req, res) => {
-  const { sql } = req.body ?? {};
-  if (typeof sql !== 'string') {
-    return res.status(400).json({ error: 'Request body must include a SQL string.' });
-  }
-
-  const validation = validateReadOnlySql(sql);
-  if (!validation.valid || !validation.cleanedSql) {
-    return res.status(400).json({ error: validation.error });
-  }
-
-  let roDb: ReturnType<typeof getReadOnlyDb> | null = null;
-  try {
-    roDb = getReadOnlyDb();
-    const start = performance.now();
-    const stmt = roDb.prepare(validation.cleanedSql);
-    const rows = stmt.all() as Array<Record<string, unknown>>;
-    const elapsedMs = Number((performance.now() - start).toFixed(2));
-
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-    const truncated = rows.length > 500;
-    const limitedRows = truncated ? rows.slice(0, 500) : rows;
-
-    res.json({
-      columns,
-      rows: limitedRows,
-      rowCount: rows.length,
-      truncated,
-      elapsedMs,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'SQL execution failed.';
-    res.status(400).json({ error: msg });
-  } finally {
-    try {
-      roDb?.close();
-    } catch {
-      // ignore close errors
+    res.status(201).json(result);
+  } catch (err: unknown) {
+    if (err instanceof Error && 'httpStatus' in err) {
+      return res.status(Number((err as { httpStatus: number }).httpStatus)).json({ error: err.message });
     }
+    const mapped = mapPgError(err);
+    res.status(mapped.status).json({ error: mapped.message });
   }
 });
 
-app.post('/api/dbms/reset', (_req, res) => {
+// 3. Attendance & Operations
+app.get('/api/admin/attendance', async (_req, res) => {
   try {
-    resetDatabase();
-    res.json({ reset: true, message: 'Database restored to initial 3NF seeded state.' });
+    const logs = await query(`
+      SELECT
+        a.log_id,
+        a.member_id,
+        m.full_name,
+        m.email,
+        COALESCE(v.plan_name, 'Inactive / Walk-In') AS plan_name,
+        TO_CHAR(a.check_in_time, 'YYYY-MM-DD HH24:MI') AS check_in_time,
+        TO_CHAR(a.check_out_time, 'YYYY-MM-DD HH24:MI') AS check_out_time
+      FROM attendance_logs a
+      INNER JOIN members m ON a.member_id = m.member_id
+      LEFT JOIN vw_active_member_profiles v ON m.member_id = v.member_id
+      ORDER BY a.check_in_time DESC, a.log_id DESC
+      LIMIT 60
+    `);
+
+    const sessionRosters = await query(`
+      SELECT
+        ws.session_id,
+        ws.title,
+        t.full_name AS trainer_name,
+        TO_CHAR(ws.session_date, 'YYYY-MM-DD') AS session_date,
+        TO_CHAR(ws.start_time, 'HH24:MI') AS start_time,
+        TO_CHAR(ws.end_time, 'HH24:MI') AS end_time,
+        ws.max_capacity,
+        COALESCE(
+          JSON_AGG(
+            JSON_BUILD_OBJECT(
+              'booking_id', sb.booking_id,
+              'member_id', m.member_id,
+              'full_name', m.full_name,
+              'booked_at', TO_CHAR(sb.booked_at, 'MM-DD HH24:MI')
+            )
+            ORDER BY sb.booked_at ASC
+          ) FILTER (WHERE sb.booking_id IS NOT NULL),
+          '[]'::JSON
+        ) AS attendees
+      FROM workout_sessions ws
+      INNER JOIN trainers t ON ws.trainer_id = t.trainer_id
+      LEFT JOIN session_bookings sb ON ws.session_id = sb.session_id
+      LEFT JOIN members m ON sb.member_id = m.member_id
+      WHERE ws.session_date >= CURRENT_DATE
+      GROUP BY ws.session_id, t.full_name
+      ORDER BY ws.session_date ASC, ws.start_time ASC
+    `);
+
+    res.json({ logs, sessionRosters });
+  } catch (err) {
+    console.error('Admin attendance fetch failed:', err);
+    res.status(500).json({ error: 'Unable to load attendance operations.' });
+  }
+});
+
+app.post('/api/admin/attendance/checkin', async (req, res) => {
+  const { member_id } = req.body ?? {};
+  const memberId = Number(member_id);
+  if (!Number.isInteger(memberId)) {
+    return res.status(400).json({ error: 'Select a valid member to check in.' });
+  }
+  try {
+    const row = await queryOne<{ log_id: number }>(
+      `INSERT INTO attendance_logs (member_id, check_in_time) VALUES ($1, NOW()) RETURNING log_id`,
+      [memberId]
+    );
+    res.status(201).json(row);
+  } catch (err) {
+    const mapped = mapPgError(err);
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
+app.patch('/api/admin/attendance/:logId/checkout', async (req, res) => {
+  const logId = Number(req.params.logId);
+  if (!Number.isInteger(logId)) {
+    return res.status(400).json({ error: 'Invalid attendance log ID.' });
+  }
+  try {
+    const row = await queryOne(
+      `UPDATE attendance_logs
+       SET check_out_time = NOW()
+       WHERE log_id = $1 AND check_out_time IS NULL
+       RETURNING log_id`,
+      [logId]
+    );
+    if (!row) {
+      return res.status(404).json({ error: 'Open check-in log not found.' });
+    }
+    res.json({ updated: true });
+  } catch (err) {
+    const mapped = mapPgError(err);
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
+app.delete('/api/admin/bookings/:bookingId', async (req, res) => {
+  const bookingId = Number(req.params.bookingId);
+  if (!Number.isInteger(bookingId)) {
+    return res.status(400).json({ error: 'Invalid booking ID.' });
+  }
+  try {
+    const row = await queryOne(
+      `DELETE FROM session_bookings WHERE booking_id = $1 RETURNING booking_id`,
+      [bookingId]
+    );
+    if (!row) {
+      return res.status(404).json({ error: 'Booking not found.' });
+    }
+    res.json({ deleted: true });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Failed to reset database.' });
+    res.status(500).json({ error: 'Failed to cancel booking.' });
   }
 });
 
-app.get('/api/dbms/download/:file', (req, res) => {
-  const file = req.params.file;
-  if (file === 'schema.sql') {
-    res.setHeader('Content-Type', 'application/sql; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="ironledger_schema.sql"');
-    return res.send(fs.readFileSync(SCHEMA_PATH, 'utf8'));
-  }
-  if (file === 'seed.sql') {
-    res.setHeader('Content-Type', 'application/sql; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="ironledger_seed.sql"');
-    return res.send(fs.readFileSync(SEED_PATH, 'utf8'));
-  }
-  res.status(404).json({ error: 'Requested SQL file not found.' });
-});
-
-// ---------------------------------------------------------------------------
-// Vite Middleware (Dev) or Static Dist Serving (Prod)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Vite Middleware (Dev) / Static Dist Serving (Prod)
+// ===========================================================================
 async function startServer() {
+  void initDatabase().catch((err) => {
+    console.error('Database initialization failed:', err);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -843,7 +779,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`IronLedger DBMS server listening on http://localhost:${PORT}`);
+    console.log(`IRONPULSE ATHLETICS server listening on http://localhost:${PORT}`);
   });
 }
 
