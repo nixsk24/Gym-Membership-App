@@ -1,28 +1,29 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Plus, RefreshCw, Search, Trash2, UserCheck, X } from 'lucide-react';
+import { Plus, RefreshCw, Search, ShieldCheck, Trash2, UserCheck, X } from 'lucide-react';
 import type {
   AdminAttendanceData,
   AdminMemberRow,
   AdminOverviewData,
+  AuthUser,
   MembershipPlan,
 } from '../types.ts';
+import { formatINR } from '../utils/currency.ts';
 
 interface AdminDashboardViewProps {
+  authToken: string;
+  authUser: AuthUser;
   plans: MembershipPlan[];
   onDataMutated: () => void;
 }
 
 type AdminTab = 'overview' | 'members' | 'attendance';
 
-function formatCurrency(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: value % 1 === 0 ? 0 : 2,
-  }).format(value);
-}
-
-export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewProps) {
+export function AdminDashboardView({
+  authToken,
+  authUser,
+  plans,
+  onDataMutated,
+}: AdminDashboardViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
 
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
@@ -45,19 +46,22 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     currentPlanId?: number | null;
   } | null>(null);
   const [renewPlanId, setRenewPlanId] = useState<number>(plans[0]?.plan_id ?? 1);
-  const [renewMethod, setRenewMethod] = useState<'Card' | 'ACH' | 'Apple Pay' | 'Cash'>('Card');
+  const [renewMethod, setRenewMethod] = useState<'UPI' | 'Card' | 'NetBanking' | 'Cash'>('UPI');
   const [renewSaving, setRenewSaving] = useState(false);
 
-  // Walk-In registration modal
-  const [walkInOpen, setWalkInOpen] = useState(false);
-  const [walkInName, setWalkInName] = useState('');
-  const [walkInEmail, setWalkInEmail] = useState('');
-  const [walkInPhone, setWalkInPhone] = useState('');
-  const [walkInDob, setWalkInDob] = useState('1992-05-12');
-  const [walkInEmergency, setWalkInEmergency] = useState('');
-  const [walkInPlanId, setWalkInPlanId] = useState<number>(plans[0]?.plan_id ?? 1);
-  const [walkInMethod, setWalkInMethod] = useState<'Card' | 'Cash' | 'ACH'>('Card');
-  const [walkInSaving, setWalkInSaving] = useState(false);
+  // Add Member / Customer registration modal
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [newDob, setNewDob] = useState('1994-05-12');
+  const [newEmergency, setNewEmergency] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newPlanId, setNewPlanId] = useState<string>(
+    plans[0]?.plan_id ? String(plans[0].plan_id) : ''
+  );
+  const [newMethod, setNewMethod] = useState<'UPI' | 'Card' | 'NetBanking' | 'Cash'>('UPI');
+  const [addMemberSaving, setAddMemberSaving] = useState(false);
 
   // Front-desk manual check-in
   const [checkInMemberId, setCheckInMemberId] = useState<string>('');
@@ -66,19 +70,23 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
   useEffect(() => {
     if (plans.length > 0) {
       setRenewPlanId((prev) => (plans.some((p) => p.plan_id === prev) ? prev : plans[0].plan_id));
-      setWalkInPlanId((prev) => (plans.some((p) => p.plan_id === prev) ? prev : plans[0].plan_id));
+      setNewPlanId((prev) =>
+        prev === '' || plans.some((p) => String(p.plan_id) === prev) ? prev : String(plans[0].plan_id)
+      );
     }
   }, [plans]);
 
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
     try {
-      const res = await fetch('/api/admin/overview');
+      const res = await fetch('/api/admin/overview', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       if (res.ok) setOverview((await res.json()) as AdminOverviewData);
     } finally {
       setLoadingOverview(false);
     }
-  }, []);
+  }, [authToken]);
 
   const loadMembers = useCallback(async () => {
     setLoadingMembers(true);
@@ -86,7 +94,9 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
       const qs = new URLSearchParams();
       if (search.trim()) qs.set('search', search.trim());
       if (statusFilter !== 'All') qs.set('status', statusFilter);
-      const res = await fetch(`/api/admin/members?${qs.toString()}`);
+      const res = await fetch(`/api/admin/members?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       if (res.ok) {
         const rows = (await res.json()) as AdminMemberRow[];
         setMembers(rows);
@@ -97,17 +107,19 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     } finally {
       setLoadingMembers(false);
     }
-  }, [search, statusFilter, checkInMemberId]);
+  }, [authToken, search, statusFilter, checkInMemberId]);
 
   const loadAttendance = useCallback(async () => {
     setLoadingAttendance(true);
     try {
-      const res = await fetch('/api/admin/attendance');
+      const res = await fetch('/api/admin/attendance', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       if (res.ok) setAttendance((await res.json()) as AdminAttendanceData);
     } finally {
       setLoadingAttendance(false);
     }
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
     void loadOverview();
@@ -144,7 +156,10 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     try {
       const res = await fetch('/api/admin/renew', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           member_id: renewTarget.member_id,
           plan_id: renewPlanId,
@@ -159,7 +174,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
 
       setBanner({
         kind: 'success',
-        message: `Renewed ${renewTarget.full_name} onto ${body.plan_name} through ${body.end_date} · Receipt ${body.transaction_ref}`,
+        message: `Renewed ${renewTarget.full_name} onto ${body.plan_name} (${formatINR(body.amount)}) through ${body.end_date} · Receipt ${body.transaction_ref}`,
       });
       setRenewTarget(null);
       refreshAll();
@@ -170,45 +185,58 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     }
   }
 
-  async function handleWalkInSubmit(e: FormEvent) {
+  async function handleAddMemberSubmit(e: FormEvent) {
     e.preventDefault();
-    setWalkInSaving(true);
+    setAddMemberSaving(true);
     setBanner(null);
 
     try {
-      const res = await fetch('/api/join', {
+      const res = await fetch('/api/admin/members', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
-          full_name: walkInName.trim(),
-          email: walkInEmail.trim(),
-          phone: walkInPhone.trim(),
-          date_of_birth: walkInDob,
-          emergency_contact: walkInEmergency.trim(),
-          plan_id: walkInPlanId,
-          payment_method: walkInMethod,
+          full_name: newName.trim(),
+          email: newEmail.trim(),
+          phone: newPhone.trim(),
+          date_of_birth: newDob,
+          emergency_contact: newEmergency.trim(),
+          password: newPassword,
+          plan_id: newPlanId ? Number(newPlanId) : null,
+          payment_method: newMethod,
         }),
       });
       const body = await res.json();
       if (!res.ok) {
-        setBanner({ kind: 'error', message: body.error || 'Could not register member.' });
+        setBanner({ kind: 'error', message: body.error || 'Could not add member.' });
         return;
+      }
+
+      const summaryParts = [`Added ${body.full_name} (${body.email})`];
+      if (body.plan_name) {
+        summaryParts.push(`${body.plan_name} · ${formatINR(body.amount_paid)}`);
+      }
+      if (body.login_created) {
+        summaryParts.push('Customer login enabled');
       }
 
       setBanner({
         kind: 'success',
-        message: `Registered ${body.full_name} (${body.plan_name}) · Receipt ${body.transaction_ref}`,
+        message: summaryParts.join(' · '),
       });
-      setWalkInOpen(false);
-      setWalkInName('');
-      setWalkInEmail('');
-      setWalkInPhone('');
-      setWalkInEmergency('');
+      setAddMemberOpen(false);
+      setNewName('');
+      setNewEmail('');
+      setNewPhone('');
+      setNewEmergency('');
+      setNewPassword('');
       refreshAll();
     } catch {
-      setBanner({ kind: 'error', message: 'Network error while registering walk-in member.' });
+      setBanner({ kind: 'error', message: 'Network error while adding member.' });
     } finally {
-      setWalkInSaving(false);
+      setAddMemberSaving(false);
     }
   }
 
@@ -221,7 +249,10 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     try {
       const res = await fetch('/api/admin/attendance/checkin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({ member_id: Number(checkInMemberId) }),
       });
       const body = await res.json();
@@ -240,7 +271,10 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     setBusyActionId(`checkout-${logId}`);
     setBanner(null);
     try {
-      const res = await fetch(`/api/admin/attendance/${logId}/checkout`, { method: 'PATCH' });
+      const res = await fetch(`/api/admin/attendance/${logId}/checkout`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       const body = await res.json();
       if (!res.ok) {
         setBanner({ kind: 'error', message: body.error || 'Unable to close attendance visit.' });
@@ -257,7 +291,10 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
     setBusyActionId(`booking-${bookingId}`);
     setBanner(null);
     try {
-      const res = await fetch(`/api/admin/bookings/${bookingId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/admin/bookings/${bookingId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       const body = await res.json();
       if (!res.ok) {
         setBanner({ kind: 'error', message: body.error || 'Unable to cancel booking.' });
@@ -280,7 +317,10 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
       {/* Staff Workspace Header + Sub-Navigation */}
       <div className="flex flex-col justify-between gap-4 border-b border-zinc-200 pb-6 lg:flex-row lg:items-end">
         <div>
-          <p className="text-xs font-medium text-zinc-500">Staff Operations Console</p>
+          <p className="text-xs font-medium text-zinc-500">
+            Staff Operations Console · Signed in as {authUser.full_name} (
+            {authUser.staff_title || 'Staff'})
+          </p>
           <h1 className="mt-1 font-display text-4xl font-bold uppercase tracking-tight text-zinc-950">
             Club Administration
           </h1>
@@ -314,12 +354,12 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
             type="button"
             onClick={() => {
               setBanner(null);
-              setWalkInOpen(true);
+              setAddMemberOpen(true);
             }}
             className="inline-flex items-center gap-1.5 rounded bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            Register Walk-In
+            Add Member
           </button>
         </div>
       </div>
@@ -362,30 +402,37 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
               {/* 4-Column KPI Strip */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
-                  <div className="text-xs font-medium text-zinc-500">Active Members</div>
+                  <div className="text-xs font-medium text-zinc-500">Members Overview</div>
                   <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
-                    {overview.kpis.active_members}
+                    {overview.kpis.active_members}{' '}
+                    <span className="text-base font-normal text-zinc-400">
+                      / {overview.kpis.total_members}
+                    </span>
                   </div>
                   <div className="mt-1 text-xs text-zinc-500 tabular-nums">
-                    {overview.kpis.open_checkins} currently checked in
+                    Active of {overview.kpis.total_members} registered ·{' '}
+                    {overview.kpis.open_checkins} in club now
                   </div>
                 </div>
 
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
                   <div className="text-xs font-medium text-zinc-500">Current Month Revenue</div>
                   <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
-                    {formatCurrency(overview.kpis.monthly_revenue)}
+                    {formatINR(overview.kpis.monthly_revenue)}
                   </div>
-                  <div className="mt-1 text-xs text-zinc-500">Settled membership receipts</div>
+                  <div className="mt-1 text-xs text-zinc-500">
+                    Settled INR membership receipts
+                  </div>
                 </div>
 
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
-                  <div className="text-xs font-medium text-zinc-500">Top Membership Tier</div>
-                  <div className="mt-2 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
-                    {overview.kpis.most_popular_plan}
+                  <div className="text-xs font-medium text-zinc-500">Active Staff &amp; Coaches</div>
+                  <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
+                    {overview.kpis.active_staff_count + overview.kpis.active_trainers_count}
                   </div>
-                  <div className="mt-1 font-mono text-xs tabular-nums text-zinc-500">
-                    {overview.kpis.most_popular_count} active subscribers
+                  <div className="mt-1 text-xs text-zinc-500 tabular-nums">
+                    {overview.kpis.active_staff_count} admin staff ·{' '}
+                    {overview.kpis.active_trainers_count} active trainers
                   </div>
                 </div>
 
@@ -398,7 +445,9 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                   >
                     {overview.kpis.expiring_count}
                   </div>
-                  <div className="mt-1 text-xs text-zinc-500">Priority renewal outreach</div>
+                  <div className="mt-1 text-xs text-zinc-500">
+                    Top tier: {overview.kpis.most_popular_plan} ({overview.kpis.most_popular_count})
+                  </div>
                 </div>
               </div>
 
@@ -406,7 +455,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
                   <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
-                    Monthly Revenue Trend
+                    Monthly Revenue Trend (INR)
                   </h2>
                   <p className="mt-1 text-xs text-zinc-500">
                     Aggregated billing ledger across all active and renewed tiers.
@@ -423,9 +472,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                             </span>
                             <span className="font-mono tabular-nums text-zinc-600">
                               {row.transactions} txns ·{' '}
-                              <strong className="text-zinc-950">
-                                {formatCurrency(row.revenue)}
-                              </strong>
+                              <strong className="text-zinc-950">{formatINR(row.revenue)}</strong>
                             </span>
                           </div>
                           <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-zinc-100">
@@ -461,13 +508,13 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                               {tier.plan_name}
                             </td>
                             <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-600">
-                              {formatCurrency(tier.unit_price)}
+                              {formatINR(tier.unit_price)}
                             </td>
                             <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-900">
                               {tier.active_members}
                             </td>
                             <td className="py-2.5 text-right font-mono font-semibold tabular-nums text-zinc-950">
-                              {formatCurrency(tier.cumulative_revenue)}
+                              {formatINR(tier.cumulative_revenue)}
                             </td>
                           </tr>
                         ))}
@@ -477,46 +524,91 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                 </section>
               </div>
 
-              {/* Trainer Workload & Expiring Renewal Queue */}
+              {/* Active Staff, Coach Utilization & Expiring Renewal Queue */}
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
-                  <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
-                    Coach Schedule Utilization
-                  </h2>
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-zinc-200 text-zinc-500">
-                        <tr>
-                          <th className="py-2 pr-3 font-medium">Coach</th>
-                          <th className="py-2 pr-3 text-right font-medium">Classes</th>
-                          <th className="py-2 pr-3 text-right font-medium">Booked / Cap</th>
-                          <th className="py-2 text-right font-medium">Fill Rate</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-zinc-100">
-                        {overview.trainerWorkload.map((tr) => (
-                          <tr key={tr.trainer_id} className="hover:bg-stone-50">
-                            <td className="py-2.5 pr-3">
-                              <div className="font-medium text-zinc-950">{tr.trainer_name}</div>
-                              <div className="text-[11px] text-zinc-500">{tr.specialty}</div>
-                            </td>
-                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
-                              {tr.total_sessions}
-                            </td>
-                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
-                              {tr.total_bookings} / {tr.total_capacity_seats}
-                            </td>
-                            <td className="py-2.5 text-right font-mono font-semibold tabular-nums text-zinc-950">
-                              {tr.utilization_pct.toFixed(1)}%
-                            </td>
+                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-7 space-y-6">
+                  <div>
+                    <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                      Active Staff &amp; Coach Roster
+                    </h2>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Authorized club operations staff and coaching specialists with live class load.
+                    </p>
+                  </div>
+
+                  {/* Active Staff Table */}
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      Operations Staff ({overview.activeStaff.length} Active)
+                    </h3>
+                    <div className="mt-2 divide-y divide-zinc-100 rounded border border-zinc-200">
+                      {overview.activeStaff.map((staff) => (
+                        <div
+                          key={staff.account_id}
+                          className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <ShieldCheck className="h-4 w-4 text-zinc-700" aria-hidden="true" />
+                            <div>
+                              <div className="font-semibold text-zinc-950">{staff.full_name}</div>
+                              <div className="font-mono text-[11px] text-zinc-500">
+                                {staff.email}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="font-medium text-zinc-800">{staff.staff_title}</div>
+                            <div className="text-[11px] font-semibold text-emerald-700">Active</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Active Coaches Utilization Table */}
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      Coaching Staff ({overview.trainerWorkload.length} Active)
+                    </h3>
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-zinc-200 text-zinc-500">
+                          <tr>
+                            <th className="py-2 pr-3 font-medium">Coach</th>
+                            <th className="py-2 pr-3 text-right font-medium">1:1 Rate</th>
+                            <th className="py-2 pr-3 text-right font-medium">Classes</th>
+                            <th className="py-2 pr-3 text-right font-medium">Booked / Cap</th>
+                            <th className="py-2 text-right font-medium">Fill Rate</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-zinc-100">
+                          {overview.trainerWorkload.map((tr) => (
+                            <tr key={tr.trainer_id} className="hover:bg-stone-50">
+                              <td className="py-2.5 pr-3">
+                                <div className="font-medium text-zinc-950">{tr.trainer_name}</div>
+                                <div className="text-[11px] text-zinc-500">{tr.specialty}</div>
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
+                                {formatINR(tr.hourly_rate)}/hr
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
+                                {tr.total_sessions}
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
+                                {tr.total_bookings} / {tr.total_capacity_seats}
+                              </td>
+                              <td className="py-2.5 text-right font-mono font-semibold tabular-nums text-zinc-950">
+                                {tr.utilization_pct.toFixed(1)}%
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </section>
 
-                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
+                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-5">
                   <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
                     Expiring Subscriptions (Next 7 Days)
                   </h2>
@@ -536,7 +628,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                               {item.full_name}
                             </div>
                             <div className="text-xs text-zinc-500">
-                              {item.plan_name} · Ends{' '}
+                              {item.plan_name} · {formatINR(item.renewal_price)} · Ends{' '}
                               <span className="font-mono tabular-nums">{item.end_date}</span> (
                               <span className="font-semibold text-amber-700 tabular-nums">
                                 {item.days_remaining}d left
@@ -603,7 +695,8 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
             <table className="w-full text-left text-xs">
               <thead className="border-b border-zinc-200 bg-stone-50 text-zinc-500">
                 <tr>
-                  <th className="px-5 py-3 font-medium">Member</th>
+                  <th className="px-5 py-3 font-medium">Member &amp; Registration Details</th>
+                  <th className="px-4 py-3 font-medium">Emergency / DOB</th>
                   <th className="px-4 py-3 font-medium">Current Plan</th>
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Renewal Date</th>
@@ -614,13 +707,13 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
               <tbody className="divide-y divide-zinc-100">
                 {loadingMembers ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-8 text-center text-zinc-500">
+                    <td colSpan={7} className="px-5 py-8 text-center text-zinc-500">
                       Loading member directory...
                     </td>
                   </tr>
                 ) : members.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-8 text-center text-zinc-500">
+                    <td colSpan={7} className="px-5 py-8 text-center text-zinc-500">
                       No members match your current search or filter.
                     </td>
                   </tr>
@@ -628,9 +721,22 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                   members.map((m) => (
                     <tr key={m.member_id} className="hover:bg-stone-50">
                       <td className="px-5 py-3">
-                        <div className="font-semibold text-zinc-950">{m.full_name}</div>
+                        <div className="font-semibold text-zinc-950">
+                          {m.full_name}{' '}
+                          {m.has_login_account && (
+                            <span className="ml-1 text-[10px] font-medium text-emerald-700">
+                              · Portal Login
+                            </span>
+                          )}
+                        </div>
                         <div className="font-mono text-[11px] text-zinc-500">
                           {m.email} · {m.phone}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-[11px] text-zinc-600">
+                        <div>{m.emergency_contact}</div>
+                        <div className="font-mono tabular-nums text-zinc-400">
+                          DOB {m.date_of_birth} · Joined {m.join_date}
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -639,7 +745,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                         </div>
                         {m.plan_price !== null && (
                           <div className="font-mono text-[11px] tabular-nums text-zinc-500">
-                            {formatCurrency(m.plan_price)}
+                            {formatINR(m.plan_price)}
                           </div>
                         )}
                       </td>
@@ -845,7 +951,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
           <div className="w-full max-w-md rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4">
               <div>
-                <p className="text-xs text-zinc-500">Atomic Subscription Renewal</p>
+                <p className="text-xs text-zinc-500">Atomic Subscription Renewal (INR)</p>
                 <h3
                   id="renew-modal-title"
                   className="mt-1 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950"
@@ -876,7 +982,7 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                 >
                   {plans.map((p) => (
                     <option key={p.plan_id} value={p.plan_id}>
-                      {p.plan_name} — {formatCurrency(p.price)} ({p.duration_days} days)
+                      {p.plan_name} — {formatINR(p.price)} ({p.duration_days} days)
                     </option>
                   ))}
                 </select>
@@ -890,13 +996,13 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                   id="renew-method"
                   value={renewMethod}
                   onChange={(e) =>
-                    setRenewMethod(e.target.value as 'Card' | 'ACH' | 'Apple Pay' | 'Cash')
+                    setRenewMethod(e.target.value as 'UPI' | 'Card' | 'NetBanking' | 'Cash')
                   }
                   className="mt-1.5 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
                 >
+                  <option value="UPI">UPI</option>
                   <option value="Card">Card</option>
-                  <option value="Apple Pay">Apple Pay</option>
-                  <option value="ACH">ACH</option>
+                  <option value="NetBanking">NetBanking</option>
                   <option value="Cash">Cash</option>
                 </select>
               </div>
@@ -922,60 +1028,62 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
         </div>
       )}
 
-      {/* Walk-In Registration Modal */}
-      {walkInOpen && (
+      {/* Add Member / Customer Registration Modal */}
+      {addMemberOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="walkin-modal-title"
+          aria-labelledby="add-member-modal-title"
         >
-          <div className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4">
               <div>
-                <p className="text-xs text-zinc-500">Front Desk Enrollment</p>
+                <p className="text-xs text-zinc-500">Customer Registration &amp; Onboarding</p>
                 <h3
-                  id="walkin-modal-title"
+                  id="add-member-modal-title"
                   className="mt-1 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950"
                 >
-                  Register Walk-In Member
+                  Add New Member
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setWalkInOpen(false)}
-                aria-label="Close walk-in registration dialog"
+                onClick={() => setAddMemberOpen(false)}
+                aria-label="Close add member dialog"
                 className="rounded p-1 text-zinc-500 hover:bg-zinc-100"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleWalkInSubmit} className="mt-5 space-y-4">
+            <form onSubmit={handleAddMemberSubmit} className="mt-5 space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="walkin-name" className="block text-xs font-medium text-zinc-700">
+                  <label htmlFor="add-member-name" className="block text-xs font-medium text-zinc-700">
                     Full Name
                   </label>
                   <input
-                    id="walkin-name"
+                    id="add-member-name"
                     type="text"
                     required
-                    value={walkInName}
-                    onChange={(e) => setWalkInName(e.target.value)}
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Riya Deshmukh"
                     className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label htmlFor="walkin-email" className="block text-xs font-medium text-zinc-700">
+                  <label htmlFor="add-member-email" className="block text-xs font-medium text-zinc-700">
                     Email
                   </label>
                   <input
-                    id="walkin-email"
+                    id="add-member-email"
                     type="email"
                     required
-                    value={walkInEmail}
-                    onChange={(e) => setWalkInEmail(e.target.value)}
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="riya.deshmukh@example.com"
                     className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
                   />
                 </div>
@@ -983,84 +1091,110 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="walkin-phone" className="block text-xs font-medium text-zinc-700">
-                    Phone
+                  <label htmlFor="add-member-phone" className="block text-xs font-medium text-zinc-700">
+                    Mobile Number
                   </label>
                   <input
-                    id="walkin-phone"
+                    id="add-member-phone"
                     type="tel"
                     required
-                    value={walkInPhone}
-                    onChange={(e) => setWalkInPhone(e.target.value)}
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value)}
+                    placeholder="+91 98201 55110"
                     className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label htmlFor="walkin-dob" className="block text-xs font-medium text-zinc-700">
+                  <label htmlFor="add-member-dob" className="block text-xs font-medium text-zinc-700">
                     Date of Birth
                   </label>
                   <input
-                    id="walkin-dob"
+                    id="add-member-dob"
                     type="date"
                     required
-                    value={walkInDob}
-                    onChange={(e) => setWalkInDob(e.target.value)}
+                    value={newDob}
+                    onChange={(e) => setNewDob(e.target.value)}
                     className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm tabular-nums focus:border-zinc-950 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="walkin-emergency"
-                  className="block text-xs font-medium text-zinc-700"
-                >
-                  Emergency Contact
-                </label>
-                <input
-                  id="walkin-emergency"
-                  type="text"
-                  required
-                  value={walkInEmergency}
-                  onChange={(e) => setWalkInEmergency(e.target.value)}
-                  className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="add-member-emergency"
+                    className="block text-xs font-medium text-zinc-700"
+                  >
+                    Emergency Contact
+                  </label>
+                  <input
+                    id="add-member-emergency"
+                    type="text"
+                    required
+                    value={newEmergency}
+                    onChange={(e) => setNewEmergency(e.target.value)}
+                    placeholder="Vikram Deshmukh (+91 98201 55111)"
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="add-member-password"
+                    className="block text-xs font-medium text-zinc-700"
+                  >
+                    Portal Password (optional)
+                  </label>
+                  <input
+                    id="add-member-password"
+                    type="password"
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Enable customer sign-in"
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="walkin-plan" className="block text-xs font-medium text-zinc-700">
-                    Plan
+                  <label htmlFor="add-member-plan" className="block text-xs font-medium text-zinc-700">
+                    Starting Plan (INR)
                   </label>
                   <select
-                    id="walkin-plan"
-                    value={walkInPlanId}
-                    onChange={(e) => setWalkInPlanId(Number(e.target.value))}
+                    id="add-member-plan"
+                    value={newPlanId}
+                    onChange={(e) => setNewPlanId(e.target.value)}
                     className="mt-1 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
                   >
                     {plans.map((p) => (
                       <option key={p.plan_id} value={p.plan_id}>
-                        {p.plan_name} ({formatCurrency(p.price)})
+                        {p.plan_name} ({formatINR(p.price)})
                       </option>
                     ))}
+                    <option value="">No plan yet (Directory only)</option>
                   </select>
                 </div>
                 <div>
                   <label
-                    htmlFor="walkin-method"
+                    htmlFor="add-member-method"
                     className="block text-xs font-medium text-zinc-700"
                   >
                     Payment Method
                   </label>
                   <select
-                    id="walkin-method"
-                    value={walkInMethod}
-                    onChange={(e) => setWalkInMethod(e.target.value as 'Card' | 'Cash' | 'ACH')}
-                    className="mt-1 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                    id="add-member-method"
+                    disabled={!newPlanId}
+                    value={newMethod}
+                    onChange={(e) =>
+                      setNewMethod(e.target.value as 'UPI' | 'Card' | 'NetBanking' | 'Cash')
+                    }
+                    className="mt-1 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm disabled:opacity-50 focus:border-zinc-950 focus:outline-none"
                   >
+                    <option value="UPI">UPI</option>
                     <option value="Card">Card</option>
+                    <option value="NetBanking">NetBanking</option>
                     <option value="Cash">Cash</option>
-                    <option value="ACH">ACH</option>
                   </select>
                 </div>
               </div>
@@ -1068,17 +1202,17 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
               <div className="flex items-center justify-end gap-3 border-t border-zinc-200 pt-4">
                 <button
                   type="button"
-                  onClick={() => setWalkInOpen(false)}
+                  onClick={() => setAddMemberOpen(false)}
                   className="rounded border border-zinc-300 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={walkInSaving}
+                  disabled={addMemberSaving}
                   className="rounded bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50"
                 >
-                  {walkInSaving ? 'Registering...' : 'Activate Member'}
+                  {addMemberSaving ? 'Saving...' : 'Save Member to Database'}
                 </button>
               </div>
             </form>

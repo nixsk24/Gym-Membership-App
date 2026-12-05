@@ -18,14 +18,26 @@ let pgLite: PGlite | null = null;
 let initPromise: Promise<void> | null = null;
 
 async function ensureSchemaAndSeed(execSql: (sql: string) => Promise<void>, runQuery: DbClient['query']): Promise<void> {
-  const check = await runQuery<{ exists: boolean }>(
-    `SELECT EXISTS (
-      SELECT 1 FROM information_schema.tables
-      WHERE table_schema = 'public' AND table_name = 'members'
-    ) AS exists`
+  const check = await runQuery<{ has_members: boolean; has_accounts: boolean }>(
+    `SELECT
+      EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'members'
+      ) AS has_members,
+      EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'user_accounts'
+      ) AS has_accounts`
   );
 
-  if (!check.rows[0]?.exists) {
+  const row = check.rows[0];
+  if (!row?.has_members || !row?.has_accounts) {
+    if (row?.has_members && !row?.has_accounts) {
+      await execSql(`
+        DROP VIEW IF EXISTS vw_expiring_subscriptions, vw_trainer_workload, vw_monthly_revenue_by_plan, vw_active_member_profiles CASCADE;
+        DROP TABLE IF EXISTS user_accounts, attendance_logs, session_bookings, workout_sessions, trainers, payments, subscriptions, members, membership_plans CASCADE;
+      `);
+    }
     const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
     const viewsSql = fs.readFileSync(VIEWS_PATH, 'utf8');
     const seedSql = fs.readFileSync(SEED_PATH, 'utf8');

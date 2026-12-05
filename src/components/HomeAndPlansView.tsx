@@ -1,17 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Check, Dumbbell, Flame, Snowflake, X } from 'lucide-react';
-import type { MembershipPlan, SitePage } from '../types.ts';
+import type { AuthUser, MembershipPlan, SitePage } from '../types.ts';
+import { formatINR } from '../utils/currency.ts';
 
 interface HomeAndPlansViewProps {
   plans: MembershipPlan[];
   loadingPlans: boolean;
-  onJoinSuccess: (email: string) => void;
+  authUser: AuthUser | null;
+  authToken: string | null;
+  onAuthSuccess: (token: string, user: AuthUser) => void;
+  onPlanActivated: () => void;
   onNavigate: (page: SitePage) => void;
   joinTriggerCount: number;
 }
 
 interface JoinReceipt {
-  member_id: number;
   full_name: string;
   email: string;
   plan_name: string;
@@ -27,7 +30,7 @@ const FACILITY_ZONES = [
   {
     index: '01.',
     title: 'Calibrated Strength Floor',
-    spec: '12 Competition Platforms · Eleiko & Rogue Bars · 5–120 lb Dumbbells',
+    spec: '12 Competition Platforms · Eleiko & Rogue Bars · 2.5–55 kg Dumbbells',
     summary:
       'Dedicated Olympic lifting bays and calibrated steel racks spaced for uninterrupted compound work, even during peak morning and evening training blocks.',
     image: '/src/assets/images/zone_strength_floor_1796273153940.jpg',
@@ -49,7 +52,7 @@ const FACILITY_ZONES = [
   {
     index: '03.',
     title: 'Contrast Recovery Suite',
-    spec: '195°F Nordic Cedar Sauna · 44°F Basalt Cold Plunge · Mobility Alcove',
+    spec: '90°C Nordic Cedar Sauna · 7°C Basalt Cold Plunge · Mobility Alcove',
     summary:
       'Purpose-built post-session recovery combining dry heat, chilled plunge immersion, and quiet breathwork space included with Performance and Annual tiers.',
     image: '/src/assets/images/zone_recovery_suite_1796273154078.jpg',
@@ -66,18 +69,13 @@ const PLAN_AUDIENCE: Record<string, string> = {
   'Founders Annual': 'All-access priority & year-round coaching',
 };
 
-function formatCurrency(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: value % 1 === 0 ? 0 : 2,
-  }).format(value);
-}
-
 export function HomeAndPlansView({
   plans,
   loadingPlans,
-  onJoinSuccess,
+  authUser,
+  authToken,
+  onAuthSuccess,
+  onPlanActivated,
   onNavigate,
   joinTriggerCount,
 }: HomeAndPlansViewProps) {
@@ -90,9 +88,10 @@ export function HomeAndPlansView({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [dob, setDob] = useState('1994-06-15');
+  const [dob, setDob] = useState('1995-06-15');
   const [emergencyContact, setEmergencyContact] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'Card' | 'Apple Pay' | 'ACH'>('Card');
+  const [password, setPassword] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'Card' | 'NetBanking' | 'Cash'>('UPI');
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -113,6 +112,7 @@ export function HomeAndPlansView({
   }, [joinTriggerCount, plans]);
 
   const selectedPlan = plans.find((p) => p.plan_id === selectedPlanId) ?? plans[0] ?? null;
+  const isLoggedInCustomer = authUser?.role === 'customer' && Boolean(authToken);
 
   function openCheckoutForPlan(planId: number) {
     setSelectedPlanId(planId);
@@ -129,7 +129,37 @@ export function HomeAndPlansView({
     setSubmitError(null);
 
     try {
-      const res = await fetch('/api/join', {
+      if (isLoggedInCustomer && authToken) {
+        const res = await fetch('/api/portal/subscribe', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            plan_id: selectedPlan.plan_id,
+            payment_method: paymentMethod,
+          }),
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          setSubmitError(body.error || 'Could not activate membership plan.');
+          return;
+        }
+        setReceipt({
+          full_name: authUser!.full_name,
+          email: authUser!.email,
+          plan_name: body.plan_name,
+          amount_paid: body.amount_paid,
+          start_date: body.start_date,
+          end_date: body.end_date,
+          transaction_ref: body.transaction_ref,
+        });
+        onPlanActivated();
+        return;
+      }
+
+      const res = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -138,6 +168,7 @@ export function HomeAndPlansView({
           phone: phone.trim(),
           date_of_birth: dob,
           emergency_contact: emergencyContact.trim(),
+          password,
           plan_id: selectedPlan.plan_id,
           payment_method: paymentMethod,
         }),
@@ -145,13 +176,20 @@ export function HomeAndPlansView({
 
       const body = await res.json();
       if (!res.ok) {
-        setSubmitError(body.error || 'Could not complete membership enrollment.');
+        setSubmitError(body.error || 'Could not complete membership registration.');
         return;
       }
 
-      const confirmed = body as JoinReceipt;
-      setReceipt(confirmed);
-      onJoinSuccess(confirmed.email);
+      onAuthSuccess(body.token as string, body.user as AuthUser);
+      setReceipt({
+        full_name: body.user.full_name,
+        email: body.user.email,
+        plan_name: body.receipt.plan_name,
+        amount_paid: body.receipt.amount_paid,
+        start_date: body.receipt.start_date,
+        end_date: body.receipt.end_date,
+        transaction_ref: body.receipt.transaction_ref,
+      });
     } catch {
       setSubmitError('Network error while processing enrollment. Please try again.');
     } finally {
@@ -168,7 +206,7 @@ export function HomeAndPlansView({
             <div className="flex flex-col justify-between lg:col-span-5">
               <div>
                 <p className="text-xs font-medium tracking-wide text-zinc-500">
-                  740 Brannan St, San Francisco · Open Daily 05:00–23:00
+                  100 Feet Rd, Indiranagar, Bengaluru · Open Daily 05:00–23:00
                 </p>
                 <h1
                   className="mt-4 font-display font-bold uppercase tracking-tight text-zinc-950 leading-[0.96] text-balance"
@@ -178,8 +216,8 @@ export function HomeAndPlansView({
                 </h1>
                 <p className="mt-6 max-w-md text-base leading-relaxed text-zinc-600">
                   Calibrated competition racks, coach-led small-group conditioning, and Nordic
-                  contrast recovery under one roof in SoMa. Capped membership keeps every platform
-                  ready when you walk in.
+                  contrast recovery under one roof in Indiranagar. Capped membership keeps every
+                  platform ready when you walk in.
                 </p>
 
                 <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -210,10 +248,12 @@ export function HomeAndPlansView({
                   Already a member?{' '}
                   <button
                     type="button"
-                    onClick={() => onNavigate('portal')}
+                    onClick={() => onNavigate(isLoggedInCustomer ? 'portal' : 'auth')}
                     className="font-semibold text-zinc-900 underline underline-offset-4 hover:text-orange-600"
                   >
-                    Check in or view receipts in the Member Portal
+                    {isLoggedInCustomer
+                      ? 'Open your Member Portal'
+                      : 'Sign in to check in, book classes, or view receipts'}
                   </button>
                 </p>
               </div>
@@ -233,7 +273,7 @@ export function HomeAndPlansView({
                   <div className="flex h-full min-h-[360px] flex-col items-center justify-center bg-gradient-to-br from-zinc-900 to-zinc-800 p-8 text-center text-zinc-200">
                     <Dumbbell className="h-10 w-10 text-orange-500" aria-hidden="true" />
                     <p className="mt-3 font-display text-2xl font-bold uppercase tracking-tight">
-                      IRONPULSE ATHLETICS · SoMa Flagship
+                      IRONPULSE ATHLETICS · Indiranagar Flagship
                     </p>
                   </div>
                 )}
@@ -268,7 +308,7 @@ export function HomeAndPlansView({
             </div>
             <div>
               <div className="font-mono text-2xl font-semibold text-zinc-950 tabular-nums">
-                195°F / 44°F
+                90°C / 7°C
               </div>
               <div className="mt-1 text-xs text-zinc-500">Cedar sauna &amp; basalt plunge suite</div>
             </div>
@@ -341,17 +381,17 @@ export function HomeAndPlansView({
         </div>
       </section>
 
-      {/* 3. Dynamic Membership Tiers */}
+      {/* 3. Dynamic Membership Tiers in INR */}
       <section id="membership-plans" className="border-t border-zinc-200 bg-white">
         <div className="mx-auto max-w-[1280px] px-6 py-16">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div className="max-w-xl">
               <h2 className="font-display text-3xl font-bold uppercase tracking-tight text-zinc-950 sm:text-4xl">
-                Transparent Membership Tiers
+                Transparent Membership Tiers (INR)
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                 No initiation gimmicks or hidden annual facility surcharges. Select a tier to
-                activate your membership and receive an instant transaction receipt.
+                create your member account, activate your plan, and receive an instant INR receipt.
               </p>
             </div>
             <p className="text-xs text-zinc-500">
@@ -381,7 +421,7 @@ export function HomeAndPlansView({
             <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
               {plans.map((plan) => {
                 const isFeatured = plan.plan_name === 'Performance Club';
-                const dailyRate = plan.price / plan.duration_days;
+                const dailyRate = Math.round(plan.price / plan.duration_days);
                 const audience = PLAN_AUDIENCE[plan.plan_name] ?? `${plan.duration_days}-day club pass`;
 
                 return (
@@ -407,7 +447,7 @@ export function HomeAndPlansView({
 
                       <div className="mt-5 flex items-baseline gap-2">
                         <span className="font-mono text-3xl font-semibold tabular-nums">
-                          {formatCurrency(plan.price)}
+                          {formatINR(plan.price)}
                         </span>
                         <span
                           className={`text-xs tabular-nums ${
@@ -422,7 +462,7 @@ export function HomeAndPlansView({
                           isFeatured ? 'text-zinc-400' : 'text-zinc-500'
                         }`}
                       >
-                        {formatCurrency(dailyRate)} per day
+                        {formatINR(dailyRate)} per day
                       </p>
 
                       <p
@@ -476,7 +516,7 @@ export function HomeAndPlansView({
                           : 'bg-zinc-950 text-white hover:bg-zinc-800'
                       }`}
                     >
-                      Join {plan.plan_name}
+                      {isLoggedInCustomer ? `Switch to ${plan.plan_name}` : `Join ${plan.plan_name}`}
                     </button>
                   </div>
                 );
@@ -486,7 +526,7 @@ export function HomeAndPlansView({
         </div>
       </section>
 
-      {/* 4. Join Now Checkout Modal */}
+      {/* 4. Join Now / Activate Plan Checkout Modal */}
       {checkoutOpen && selectedPlan && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
@@ -497,12 +537,18 @@ export function HomeAndPlansView({
           <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4">
               <div>
-                <p className="text-xs font-medium text-zinc-500">New Member Enrollment</p>
+                <p className="text-xs font-medium text-zinc-500">
+                  {isLoggedInCustomer ? 'Account Subscription Update' : 'New Member Account & Enrollment'}
+                </p>
                 <h3
                   id="join-modal-title"
                   className="mt-1 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950"
                 >
-                  {receipt ? 'Membership Activated' : `Join ${selectedPlan.plan_name}`}
+                  {receipt
+                    ? 'Membership Activated'
+                    : isLoggedInCustomer
+                      ? `Activate ${selectedPlan.plan_name}`
+                      : `Join ${selectedPlan.plan_name}`}
                 </h3>
               </div>
               <button
@@ -524,8 +570,8 @@ export function HomeAndPlansView({
                       Welcome to IRONPULSE ATHLETICS, {receipt.full_name}.
                     </p>
                     <p className="mt-1 text-xs text-emerald-800">
-                      Your membership and payment have been recorded. You can now book classes or
-                      check in from the Member Portal.
+                      Your membership and INR payment have been recorded. You are signed in and can
+                      now reserve class slots or view your portal.
                     </p>
                   </div>
                 </div>
@@ -548,7 +594,7 @@ export function HomeAndPlansView({
                   <div className="flex justify-between py-2.5">
                     <dt className="text-zinc-500">Amount Charged</dt>
                     <dd className="font-mono font-semibold tabular-nums text-zinc-950">
-                      {formatCurrency(receipt.amount_paid)}
+                      {formatINR(receipt.amount_paid)}
                     </dd>
                   </div>
                   <div className="flex justify-between py-2.5">
@@ -576,7 +622,7 @@ export function HomeAndPlansView({
                     }}
                     className="rounded bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-500 whitespace-nowrap shrink-0"
                   >
-                    Open Member Portal
+                    Open My Portal
                   </button>
                 </div>
               </div>
@@ -594,100 +640,124 @@ export function HomeAndPlansView({
                   >
                     {plans.map((p) => (
                       <option key={p.plan_id} value={p.plan_id}>
-                        {p.plan_name} — {formatCurrency(p.price)} ({p.duration_days} days)
+                        {p.plan_name} — {formatINR(p.price)} ({p.duration_days} days)
                       </option>
                     ))}
                   </select>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="join-name" className="block text-xs font-medium text-zinc-700">
-                      Full Name
-                    </label>
-                    <input
-                      id="join-name"
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Alex Morgan"
-                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="join-email" className="block text-xs font-medium text-zinc-700">
-                      Email Address
-                    </label>
-                    <input
-                      id="join-email"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="alex.morgan@example.com"
-                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                </div>
+                {!isLoggedInCustomer && (
+                  <>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="join-name" className="block text-xs font-medium text-zinc-700">
+                          Full Name
+                        </label>
+                        <input
+                          id="join-name"
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Aarav Sharma"
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="join-email" className="block text-xs font-medium text-zinc-700">
+                          Email Address
+                        </label>
+                        <input
+                          id="join-email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="aarav.sharma@example.com"
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                        />
+                      </div>
+                    </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="join-phone" className="block text-xs font-medium text-zinc-700">
-                      Phone Number
-                    </label>
-                    <input
-                      id="join-phone"
-                      type="tel"
-                      required
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="(415) 555-0199"
-                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="join-dob" className="block text-xs font-medium text-zinc-700">
-                      Date of Birth
-                    </label>
-                    <input
-                      id="join-dob"
-                      type="date"
-                      required
-                      value={dob}
-                      onChange={(e) => setDob(e.target.value)}
-                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 tabular-nums focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="join-phone" className="block text-xs font-medium text-zinc-700">
+                          Mobile Number
+                        </label>
+                        <input
+                          id="join-phone"
+                          type="tel"
+                          required
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="+91 98450 12345"
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="join-dob" className="block text-xs font-medium text-zinc-700">
+                          Date of Birth
+                        </label>
+                        <input
+                          id="join-dob"
+                          type="date"
+                          required
+                          value={dob}
+                          onChange={(e) => setDob(e.target.value)}
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 tabular-nums focus:border-zinc-950 focus:outline-none"
+                        />
+                      </div>
+                    </div>
 
-                <div>
-                  <label
-                    htmlFor="join-emergency"
-                    className="block text-xs font-medium text-zinc-700"
-                  >
-                    Emergency Contact
-                  </label>
-                  <input
-                    id="join-emergency"
-                    type="text"
-                    required
-                    value={emergencyContact}
-                    onChange={(e) => setEmergencyContact(e.target.value)}
-                    placeholder="Jamie Morgan (415) 555-0144"
-                    className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
-                  />
-                </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="join-emergency"
+                          className="block text-xs font-medium text-zinc-700"
+                        >
+                          Emergency Contact
+                        </label>
+                        <input
+                          id="join-emergency"
+                          type="text"
+                          required
+                          value={emergencyContact}
+                          onChange={(e) => setEmergencyContact(e.target.value)}
+                          placeholder="Meera Sharma (+91 98450 54321)"
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="join-password"
+                          className="block text-xs font-medium text-zinc-700"
+                        >
+                          Portal Password (min 6 chars)
+                        </label>
+                        <input
+                          id="join-password"
+                          type="password"
+                          required
+                          minLength={6}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Create password"
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <span className="block text-xs font-medium text-zinc-700">Payment Method</span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-2">
-                    {(['Card', 'Apple Pay', 'ACH'] as const).map((method) => (
+                  <div className="mt-1.5 grid grid-cols-4 gap-2">
+                    {(['UPI', 'Card', 'NetBanking', 'Cash'] as const).map((method) => (
                       <button
                         key={method}
                         type="button"
                         onClick={() => setPaymentMethod(method)}
-                        className={`rounded border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`rounded border px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                           paymentMethod === method
                             ? 'border-zinc-950 bg-zinc-950 text-white'
                             : 'border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500'
@@ -712,7 +782,7 @@ export function HomeAndPlansView({
                   <div>
                     <div className="text-xs text-zinc-500">Total Due Today</div>
                     <div className="font-mono text-xl font-semibold tabular-nums text-zinc-950">
-                      {formatCurrency(selectedPlan.price)}
+                      {formatINR(selectedPlan.price)}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -728,7 +798,11 @@ export function HomeAndPlansView({
                       disabled={submitting}
                       className="rounded bg-orange-600 px-5 py-2 text-sm font-semibold text-white hover:bg-orange-500 disabled:opacity-50 whitespace-nowrap"
                     >
-                      {submitting ? 'Activating...' : 'Complete Enrollment'}
+                      {submitting
+                        ? 'Activating...'
+                        : isLoggedInCustomer
+                          ? 'Confirm Plan Change'
+                          : 'Create Account & Join'}
                     </button>
                   </div>
                 </div>

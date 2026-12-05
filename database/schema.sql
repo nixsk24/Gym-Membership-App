@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS payments (
   payment_id SERIAL PRIMARY KEY,
   subscription_id INTEGER NOT NULL REFERENCES subscriptions(subscription_id) ON DELETE CASCADE,
   amount NUMERIC(10, 2) NOT NULL CHECK (amount > 0),
-  payment_method VARCHAR(32) NOT NULL CHECK (payment_method IN ('Card', 'ACH', 'Apple Pay', 'Cash', 'Corporate')),
+  payment_method VARCHAR(32) NOT NULL CHECK (payment_method IN ('UPI', 'Card', 'NetBanking', 'Cash', 'ACH', 'Apple Pay', 'Corporate')),
   payment_date TIMESTAMP NOT NULL DEFAULT NOW(),
   transaction_ref VARCHAR(64) NOT NULL UNIQUE
 );
@@ -74,6 +74,22 @@ CREATE TABLE IF NOT EXISTS attendance_logs (
   check_out_time TIMESTAMP NULL CHECK (check_out_time IS NULL OR check_out_time >= check_in_time)
 );
 
+CREATE TABLE IF NOT EXISTS user_accounts (
+  account_id SERIAL PRIMARY KEY,
+  email VARCHAR(160) NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('customer', 'staff')),
+  member_id INTEGER NULL REFERENCES members(member_id) ON DELETE CASCADE,
+  full_name VARCHAR(120) NOT NULL,
+  staff_title VARCHAR(80) NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  CHECK (
+    (role = 'customer' AND member_id IS NOT NULL) OR
+    (role = 'staff' AND member_id IS NULL)
+  )
+);
+
 -- =============================================================================
 -- Performance Indexes
 -- =============================================================================
@@ -85,6 +101,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_date_trainer ON workout_sessions(session
 CREATE INDEX IF NOT EXISTS idx_bookings_session ON session_bookings(session_id);
 CREATE INDEX IF NOT EXISTS idx_bookings_member ON session_bookings(member_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_member_checkin ON attendance_logs(member_id, check_in_time DESC);
+CREATE INDEX IF NOT EXISTS idx_user_accounts_role ON user_accounts(role, is_active);
 
 -- =============================================================================
 -- PL/pgSQL Trigger: Enforce Workout Session Capacity Atomically

@@ -1,13 +1,16 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 import { Calendar, Check, Clock, Users } from 'lucide-react';
-import type { TrainerProfile, WorkoutSession } from '../types.ts';
+import type { AuthUser, SitePage, TrainerProfile, WorkoutSession } from '../types.ts';
+import { formatINR } from '../utils/currency.ts';
 
 interface TrainersAndClassesViewProps {
   trainers: TrainerProfile[];
   sessions: WorkoutSession[];
   loading: boolean;
-  defaultMemberEmail: string;
+  authUser: AuthUser | null;
+  authToken: string | null;
   onSessionBooked: () => void;
+  onNavigate: (page: SitePage) => void;
 }
 
 function getInitials(name: string): string {
@@ -23,7 +26,7 @@ function formatDateLabel(isoDate: string): string {
   const [y, m, d] = isoDate.split('-').map(Number);
   if (!y || !m || !d) return isoDate;
   const date = new Date(y, m - 1, d);
-  return date.toLocaleDateString('en-US', {
+  return date.toLocaleDateString('en-IN', {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -34,13 +37,13 @@ export function TrainersAndClassesView({
   trainers,
   sessions,
   loading,
-  defaultMemberEmail,
+  authUser,
+  authToken,
   onSessionBooked,
+  onNavigate,
 }: TrainersAndClassesViewProps) {
   const [selectedTrainerId, setSelectedTrainerId] = useState<number | 'all'>('all');
   const [selectedDate, setSelectedDate] = useState<string>('all');
-  const [memberEmail, setMemberEmail] = useState(defaultMemberEmail || '');
-  const [bookingSessionId, setBookingSessionId] = useState<number | null>(null);
   const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [feedbackBySession, setFeedbackBySession] = useState<
     Record<number, { kind: 'success' | 'error'; message: string }>
@@ -58,13 +61,9 @@ export function TrainersAndClassesView({
     });
   }, [sessions, selectedTrainerId, selectedDate]);
 
-  async function handleBookSession(e: FormEvent, sessionId: number) {
-    e.preventDefault();
-    if (!memberEmail.trim()) {
-      setFeedbackBySession((prev) => ({
-        ...prev,
-        [sessionId]: { kind: 'error', message: 'Enter your registered member email first.' },
-      }));
+  async function handleBookSession(sessionId: number) {
+    if (!authUser || authUser.role !== 'customer' || !authToken) {
+      onNavigate('auth');
       return;
     }
 
@@ -78,8 +77,10 @@ export function TrainersAndClassesView({
     try {
       const res = await fetch(`/api/sessions/${sessionId}/book`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: memberEmail.trim() }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
       });
       const body = await res.json();
 
@@ -101,7 +102,6 @@ export function TrainersAndClassesView({
           message: `Confirmed for ${body.member_name} · Booking #${body.booking_id}`,
         },
       }));
-      setBookingSessionId(null);
       onSessionBooked();
     } catch {
       setFeedbackBySession((prev) => ({
@@ -168,7 +168,7 @@ export function TrainersAndClassesView({
                           isSelected ? 'text-zinc-300' : 'text-zinc-500'
                         }`}
                       >
-                        ${trainer.hourly_rate}/hr 1:1
+                        {formatINR(trainer.hourly_rate)}/hr 1:1
                       </span>
                     </div>
 
@@ -249,27 +249,25 @@ export function TrainersAndClassesView({
             ))}
           </div>
 
-          {/* Quick Member Email Field for 1-click reservation */}
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="schedule-member-email" className="text-xs font-medium text-zinc-600">
-              Booking as:
-            </label>
-            <input
-              id="schedule-member-email"
-              type="email"
-              value={memberEmail}
-              onChange={(e) => setMemberEmail(e.target.value)}
-              placeholder="member@example.com"
-              className="w-56 rounded border border-zinc-300 px-3 py-1.5 text-xs text-zinc-950 focus:border-zinc-950 focus:outline-none"
-            />
-            {!memberEmail && (
-              <button
-                type="button"
-                onClick={() => setMemberEmail('maya.lin@example.com')}
-                className="text-xs font-medium text-orange-600 hover:text-orange-500 whitespace-nowrap"
-              >
-                Use sample member
-              </button>
+          <div className="text-xs text-zinc-600">
+            {authUser?.role === 'customer' ? (
+              <span>
+                Booking as <strong className="text-zinc-950">{authUser.full_name}</strong> (
+                <span className="font-mono">{authUser.email}</span>)
+              </span>
+            ) : authUser?.role === 'staff' ? (
+              <span>Viewing live schedule in Staff mode</span>
+            ) : (
+              <span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('auth')}
+                  className="font-semibold text-orange-600 underline underline-offset-4 hover:text-orange-500"
+                >
+                  Member Sign In / Sign Up
+                </button>{' '}
+                to reserve timing slots
+              </span>
             )}
           </div>
         </div>
@@ -301,7 +299,7 @@ export function TrainersAndClassesView({
                 Math.round((session.booked_count / Math.max(1, session.max_capacity)) * 100)
               );
               const feedback = feedbackBySession[session.session_id];
-              const isExpanded = bookingSessionId === session.session_id;
+              const isCustomer = authUser?.role === 'customer';
 
               return (
                 <div key={session.session_id} className="p-5">
@@ -369,45 +367,30 @@ export function TrainersAndClassesView({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setBookingSessionId(isExpanded ? null : session.session_id)
-                        }
-                        className={`rounded px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                          isFull
-                            ? 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
-                            : 'bg-orange-600 text-white hover:bg-orange-500'
-                        }`}
-                      >
-                        {isExpanded ? 'Close' : isFull ? 'Check Waitlist / Full' : 'Reserve Spot'}
-                      </button>
+                      {authUser?.role !== 'staff' && (
+                        <button
+                          type="button"
+                          disabled={submittingId === session.session_id || (isCustomer && isFull)}
+                          onClick={() => void handleBookSession(session.session_id)}
+                          className={`rounded px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                            isFull && isCustomer
+                              ? 'border border-zinc-300 bg-white text-zinc-500 cursor-not-allowed'
+                              : isCustomer
+                                ? 'bg-orange-600 text-white hover:bg-orange-500'
+                                : 'bg-zinc-950 text-white hover:bg-zinc-800'
+                          }`}
+                        >
+                          {submittingId === session.session_id
+                            ? 'Reserving...'
+                            : !isCustomer
+                              ? 'Sign In to Reserve'
+                              : isFull
+                                ? 'Class Full'
+                                : 'Reserve Spot'}
+                        </button>
+                      )}
                     </div>
                   </div>
-
-                  {/* Inline Reservation Bar */}
-                  {isExpanded && (
-                    <form
-                      onSubmit={(e) => handleBookSession(e, session.session_id)}
-                      className="mt-4 flex flex-col gap-3 border-t border-zinc-200 pt-4 sm:flex-row sm:items-center"
-                    >
-                      <input
-                        type="email"
-                        required
-                        value={memberEmail}
-                        onChange={(e) => setMemberEmail(e.target.value)}
-                        placeholder="Enter active member email (e.g. maya.lin@example.com)"
-                        className="flex-1 rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={submittingId === session.session_id}
-                        className="rounded bg-zinc-950 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-                      >
-                        {submittingId === session.session_id ? 'Booking...' : 'Confirm Reservation'}
-                      </button>
-                    </form>
-                  )}
 
                   {feedback && (
                     <div
