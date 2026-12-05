@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, Plus, Search, UserCheck } from 'lucide-react';
+import { Plus, RefreshCw, Search, Trash2, UserCheck, X } from 'lucide-react';
 import type {
   AdminAttendanceData,
   AdminMemberRow,
@@ -7,555 +7,702 @@ import type {
   MembershipPlan,
 } from '../types.ts';
 
-type AdminSubTab = 'overview' | 'directory' | 'attendance';
-
 interface AdminDashboardViewProps {
   plans: MembershipPlan[];
   onDataMutated: () => void;
 }
 
+type AdminTab = 'overview' | 'members' | 'attendance';
+
+function formatCurrency(value: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: value % 1 === 0 ? 0 : 2,
+  }).format(value);
+}
+
 export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewProps) {
-  const [subTab, setSubTab] = useState<AdminSubTab>('overview');
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [members, setMembers] = useState<AdminMemberRow[]>([]);
   const [attendance, setAttendance] = useState<AdminAttendanceData | null>(null);
-  const [loading, setLoading] = useState(true);
 
+  const [loadingOverview, setLoadingOverview] = useState(true);
+  const [loadingMembers, setLoadingMembers] = useState(true);
+  const [loadingAttendance, setLoadingAttendance] = useState(true);
+  const [banner, setBanner] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
+
+  // Member directory filters
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All');
-  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  // Walk-in registration modal
-  const [showWalkInModal, setShowWalkInModal] = useState(false);
-  const [walkInForm, setWalkInForm] = useState({
-    full_name: '',
-    email: '',
-    phone: '',
-    date_of_birth: '1996-08-20',
-    emergency_contact: '',
-    plan_id: String(plans[0]?.plan_id || 2),
-    payment_method: 'Card',
-  });
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Expiring' | 'Expired'>('All');
 
   // Renew / Upgrade modal
-  const [renewTarget, setRenewTarget] = useState<AdminMemberRow | null>(null);
-  const [renewPlanId, setRenewPlanId] = useState<string>(String(plans[1]?.plan_id || 2));
-  const [renewMethod, setRenewMethod] = useState('Card');
+  const [renewTarget, setRenewTarget] = useState<{
+    member_id: number;
+    full_name: string;
+    currentPlanId?: number | null;
+  } | null>(null);
+  const [renewPlanId, setRenewPlanId] = useState<number>(plans[0]?.plan_id ?? 1);
+  const [renewMethod, setRenewMethod] = useState<'Card' | 'ACH' | 'Apple Pay' | 'Cash'>('Card');
+  const [renewSaving, setRenewSaving] = useState(false);
 
-  // Quick check-in select
+  // Walk-In registration modal
+  const [walkInOpen, setWalkInOpen] = useState(false);
+  const [walkInName, setWalkInName] = useState('');
+  const [walkInEmail, setWalkInEmail] = useState('');
+  const [walkInPhone, setWalkInPhone] = useState('');
+  const [walkInDob, setWalkInDob] = useState('1992-05-12');
+  const [walkInEmergency, setWalkInEmergency] = useState('');
+  const [walkInPlanId, setWalkInPlanId] = useState<number>(plans[0]?.plan_id ?? 1);
+  const [walkInMethod, setWalkInMethod] = useState<'Card' | 'Cash' | 'ACH'>('Card');
+  const [walkInSaving, setWalkInSaving] = useState(false);
+
+  // Front-desk manual check-in
   const [checkInMemberId, setCheckInMemberId] = useState<string>('');
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (plans.length > 0) {
+      setRenewPlanId((prev) => (plans.some((p) => p.plan_id === prev) ? prev : plans[0].plan_id));
+      setWalkInPlanId((prev) => (plans.some((p) => p.plan_id === prev) ? prev : plans[0].plan_id));
+    }
+  }, [plans]);
 
   const loadOverview = useCallback(async () => {
-    const res = await fetch('/api/admin/overview');
-    if (res.ok) {
-      setOverview(await res.json());
+    setLoadingOverview(true);
+    try {
+      const res = await fetch('/api/admin/overview');
+      if (res.ok) setOverview((await res.json()) as AdminOverviewData);
+    } finally {
+      setLoadingOverview(false);
     }
   }, []);
 
   const loadMembers = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (search.trim()) params.set('search', search.trim());
-    if (statusFilter !== 'All') params.set('status', statusFilter);
-    const res = await fetch(`/api/admin/members?${params.toString()}`);
-    if (res.ok) {
-      const list = (await res.json()) as AdminMemberRow[];
-      setMembers(list);
-      if (!checkInMemberId && list.length > 0) {
-        setCheckInMemberId(String(list[0].member_id));
+    setLoadingMembers(true);
+    try {
+      const qs = new URLSearchParams();
+      if (search.trim()) qs.set('search', search.trim());
+      if (statusFilter !== 'All') qs.set('status', statusFilter);
+      const res = await fetch(`/api/admin/members?${qs.toString()}`);
+      if (res.ok) {
+        const rows = (await res.json()) as AdminMemberRow[];
+        setMembers(rows);
+        if (!checkInMemberId && rows.length > 0) {
+          setCheckInMemberId(String(rows[0].member_id));
+        }
       }
+    } finally {
+      setLoadingMembers(false);
     }
   }, [search, statusFilter, checkInMemberId]);
 
   const loadAttendance = useCallback(async () => {
-    const res = await fetch('/api/admin/attendance');
-    if (res.ok) {
-      setAttendance(await res.json());
+    setLoadingAttendance(true);
+    try {
+      const res = await fetch('/api/admin/attendance');
+      if (res.ok) setAttendance((await res.json()) as AdminAttendanceData);
+    } finally {
+      setLoadingAttendance(false);
     }
   }, []);
 
   useEffect(() => {
-    setLoading(true);
-    Promise.all([loadOverview(), loadMembers(), loadAttendance()]).finally(() => setLoading(false));
-  }, [loadOverview, loadMembers, loadAttendance]);
+    void loadOverview();
+    void loadAttendance();
+  }, [loadOverview, loadAttendance]);
 
-  async function handleWalkInSubmit(e: FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    try {
-      const res = await fetch('/api/join', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(walkInForm),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setNotice({ type: 'error', text: json.error || 'Could not register member.' });
-        return;
-      }
-      setShowWalkInModal(false);
-      setWalkInForm({
-        full_name: '',
-        email: '',
-        phone: '',
-        date_of_birth: '1996-08-20',
-        emergency_contact: '',
-        plan_id: String(plans[0]?.plan_id || 2),
-        payment_method: 'Card',
-      });
-      setNotice({
-        type: 'success',
-        text: `Walk-in member ${json.full_name} enrolled on ${json.plan_name} (${json.transaction_ref}).`,
-      });
-      await Promise.all([loadOverview(), loadMembers()]);
-      onDataMutated();
-    } catch {
-      setNotice({ type: 'error', text: 'Network error while registering walk-in member.' });
+  useEffect(() => {
+    void loadMembers();
+  }, [loadMembers]);
+
+  function refreshAll() {
+    void loadOverview();
+    void loadMembers();
+    void loadAttendance();
+    onDataMutated();
+  }
+
+  function openRenewModal(memberId: number, fullName: string, currentPlanId?: number | null) {
+    setRenewTarget({ member_id: memberId, full_name: fullName, currentPlanId });
+    if (currentPlanId && plans.some((p) => p.plan_id === currentPlanId)) {
+      setRenewPlanId(currentPlanId);
+    } else if (plans[0]) {
+      setRenewPlanId(plans[0].plan_id);
     }
+    setBanner(null);
   }
 
   async function handleRenewSubmit(e: FormEvent) {
     e.preventDefault();
     if (!renewTarget) return;
-    setNotice(null);
+    setRenewSaving(true);
+    setBanner(null);
+
     try {
       const res = await fetch('/api/admin/renew', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           member_id: renewTarget.member_id,
-          plan_id: Number(renewPlanId),
+          plan_id: renewPlanId,
           payment_method: renewMethod,
         }),
       });
-      const json = await res.json();
+      const body = await res.json();
       if (!res.ok) {
-        setNotice({ type: 'error', text: json.error || 'Renewal transaction failed.' });
+        setBanner({ kind: 'error', message: body.error || 'Renewal transaction failed.' });
         return;
       }
-      setRenewTarget(null);
-      setNotice({
-        type: 'success',
-        text: `Renewed ${renewTarget.full_name} on ${json.plan_name} through ${json.end_date} (Receipt ${json.transaction_ref}).`,
+
+      setBanner({
+        kind: 'success',
+        message: `Renewed ${renewTarget.full_name} onto ${body.plan_name} through ${body.end_date} · Receipt ${body.transaction_ref}`,
       });
-      await Promise.all([loadOverview(), loadMembers()]);
-      onDataMutated();
+      setRenewTarget(null);
+      refreshAll();
     } catch {
-      setNotice({ type: 'error', text: 'Network error while renewing plan.' });
+      setBanner({ kind: 'error', message: 'Network error while processing renewal.' });
+    } finally {
+      setRenewSaving(false);
     }
   }
 
-  async function handleStaffCheckIn() {
+  async function handleWalkInSubmit(e: FormEvent) {
+    e.preventDefault();
+    setWalkInSaving(true);
+    setBanner(null);
+
+    try {
+      const res = await fetch('/api/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          full_name: walkInName.trim(),
+          email: walkInEmail.trim(),
+          phone: walkInPhone.trim(),
+          date_of_birth: walkInDob,
+          emergency_contact: walkInEmergency.trim(),
+          plan_id: walkInPlanId,
+          payment_method: walkInMethod,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setBanner({ kind: 'error', message: body.error || 'Could not register member.' });
+        return;
+      }
+
+      setBanner({
+        kind: 'success',
+        message: `Registered ${body.full_name} (${body.plan_name}) · Receipt ${body.transaction_ref}`,
+      });
+      setWalkInOpen(false);
+      setWalkInName('');
+      setWalkInEmail('');
+      setWalkInPhone('');
+      setWalkInEmergency('');
+      refreshAll();
+    } catch {
+      setBanner({ kind: 'error', message: 'Network error while registering walk-in member.' });
+    } finally {
+      setWalkInSaving(false);
+    }
+  }
+
+  async function handleManualCheckIn(e: FormEvent) {
+    e.preventDefault();
     if (!checkInMemberId) return;
-    setNotice(null);
-    const res = await fetch('/api/admin/attendance/checkin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ member_id: Number(checkInMemberId) }),
-    });
-    if (res.ok) {
-      setNotice({ type: 'success', text: 'Member checked in at front desk.' });
-      await Promise.all([loadOverview(), loadAttendance()]);
+    setBusyActionId('manual-checkin');
+    setBanner(null);
+
+    try {
+      const res = await fetch('/api/admin/attendance/checkin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_id: Number(checkInMemberId) }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setBanner({ kind: 'error', message: body.error || 'Unable to log check-in.' });
+        return;
+      }
+      setBanner({ kind: 'success', message: 'Front-desk check-in recorded.' });
+      refreshAll();
+    } finally {
+      setBusyActionId(null);
     }
   }
 
-  async function handleStaffCheckOut(logId: number) {
-    setNotice(null);
-    const res = await fetch(`/api/admin/attendance/${logId}/checkout`, { method: 'PATCH' });
-    if (res.ok) {
-      setNotice({ type: 'success', text: 'Member checked out.' });
-      await Promise.all([loadOverview(), loadAttendance()]);
+  async function handleCheckOut(logId: number) {
+    setBusyActionId(`checkout-${logId}`);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/attendance/${logId}/checkout`, { method: 'PATCH' });
+      const body = await res.json();
+      if (!res.ok) {
+        setBanner({ kind: 'error', message: body.error || 'Unable to close attendance visit.' });
+        return;
+      }
+      setBanner({ kind: 'success', message: 'Member checked out.' });
+      refreshAll();
+    } finally {
+      setBusyActionId(null);
     }
   }
 
-  async function handleRemoveBooking(bookingId: number) {
-    setNotice(null);
-    const res = await fetch(`/api/admin/bookings/${bookingId}`, { method: 'DELETE' });
-    if (res.ok) {
-      setNotice({ type: 'success', text: 'Session booking cancelled and spot released.' });
-      await Promise.all([loadOverview(), loadAttendance()]);
-      onDataMutated();
+  async function handleCancelBooking(bookingId: number, memberName: string) {
+    setBusyActionId(`booking-${bookingId}`);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/bookings/${bookingId}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) {
+        setBanner({ kind: 'error', message: body.error || 'Unable to cancel booking.' });
+        return;
+      }
+      setBanner({ kind: 'success', message: `Removed ${memberName} from class roster.` });
+      refreshAll();
+    } finally {
+      setBusyActionId(null);
     }
   }
 
-  const maxMonthRev = overview
-    ? Math.max(...overview.monthlyRevenue.map((m) => m.revenue), 1)
-    : 1;
+  const maxMonthlyRevenue = Math.max(
+    1,
+    ...(overview?.monthlyRevenue.map((m) => m.revenue) ?? [1])
+  );
 
   return (
     <div className="mx-auto max-w-[1280px] px-6 py-10 space-y-8">
-      {/* Staff Console Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-zinc-200 pb-5">
+      {/* Staff Workspace Header + Sub-Navigation */}
+      <div className="flex flex-col justify-between gap-4 border-b border-zinc-200 pb-6 lg:flex-row lg:items-end">
         <div>
-          <p className="text-xs font-medium text-orange-600">Club Staff Operations</p>
+          <p className="text-xs font-medium text-zinc-500">Staff Operations Console</p>
           <h1 className="mt-1 font-display text-4xl font-bold uppercase tracking-tight text-zinc-950">
-            Staff &amp; Operations Dashboard
+            Club Administration
           </h1>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 self-start">
-          {(
-            [
-              ['overview', 'Overview & Insights'],
-              ['directory', 'Member Directory'],
-              ['attendance', 'Attendance & Sessions'],
-            ] as Array<[AdminSubTab, string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSubTab(id)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subTab === id ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-600 hover:text-zinc-950'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-zinc-200/70 p-1">
+            {(
+              [
+                { id: 'overview', label: 'Overview & Insights' },
+                { id: 'members', label: 'Member Directory' },
+                { id: 'attendance', label: 'Attendance & Rosters' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === tab.id
+                    ? 'bg-white text-zinc-950 shadow-sm'
+                    : 'text-zinc-600 hover:text-zinc-950'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setBanner(null);
+              setWalkInOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Register Walk-In
+          </button>
         </div>
       </div>
 
-      {notice && (
+      {banner && (
         <div
-          className={`flex items-center gap-2 rounded-lg border px-4 py-3 text-sm ${
-            notice.type === 'success'
+          role={banner.kind === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-4 rounded-lg border px-4 py-3 text-sm ${
+            banner.kind === 'success'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-900'
+              : 'border-red-200 bg-red-50 text-red-800'
           }`}
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{notice.text}</span>
+          <span>{banner.message}</span>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            aria-label="Dismiss notification"
+            className="text-current opacity-70 hover:opacity-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
       {/* TAB 1: OVERVIEW & INSIGHTS */}
-      {subTab === 'overview' && (
+      {activeTab === 'overview' && (
         <div className="space-y-8">
-          {loading && !overview ? (
+          {loadingOverview || !overview ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="h-28 rounded-lg border border-zinc-200 bg-white animate-pulse" />
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-28 rounded-lg border border-zinc-200 bg-white p-5 animate-pulse"
+                />
               ))}
             </div>
-          ) : overview ? (
+          ) : (
             <>
-              {/* 4 KPI Cards */}
+              {/* 4-Column KPI Strip */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
-                  <p className="text-xs font-medium text-zinc-500">Total Active Members</p>
-                  <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
+                  <div className="text-xs font-medium text-zinc-500">Active Members</div>
+                  <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
                     {overview.kpis.active_members}
-                  </p>
-                  <p className="mt-2 text-xs text-zinc-500 tabular-nums">
+                  </div>
+                  <div className="mt-1 text-xs text-zinc-500 tabular-nums">
                     {overview.kpis.open_checkins} currently checked in
-                  </p>
+                  </div>
                 </div>
 
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
-                  <p className="text-xs font-medium text-zinc-500">Current Month Revenue</p>
-                  <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
-                    ${overview.kpis.monthly_revenue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                  </p>
-                  <p className="mt-2 text-xs text-zinc-500">Settled membership collections</p>
+                  <div className="text-xs font-medium text-zinc-500">Current Month Revenue</div>
+                  <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-950">
+                    {formatCurrency(overview.kpis.monthly_revenue)}
+                  </div>
+                  <div className="mt-1 text-xs text-zinc-500">Settled membership receipts</div>
                 </div>
 
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
-                  <p className="text-xs font-medium text-zinc-500">Most Popular Plan</p>
-                  <p className="mt-2 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
+                  <div className="text-xs font-medium text-zinc-500">Top Membership Tier</div>
+                  <div className="mt-2 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
                     {overview.kpis.most_popular_plan}
-                  </p>
-                  <p className="mt-2 text-xs text-zinc-500 tabular-nums">
+                  </div>
+                  <div className="mt-1 font-mono text-xs tabular-nums text-zinc-500">
                     {overview.kpis.most_popular_count} active subscribers
-                  </p>
+                  </div>
                 </div>
 
                 <div className="rounded-lg border border-zinc-200 bg-white p-5">
-                  <p className="text-xs font-medium text-zinc-500">Expiring Within 7 Days</p>
-                  <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-amber-700">
+                  <div className="text-xs font-medium text-zinc-500">Expiring Within 7 Days</div>
+                  <div
+                    className={`mt-2 font-mono text-3xl font-semibold tabular-nums ${
+                      overview.kpis.expiring_count > 0 ? 'text-amber-700' : 'text-zinc-950'
+                    }`}
+                  >
                     {overview.kpis.expiring_count}
-                  </p>
-                  <p className="mt-2 text-xs text-zinc-500">Members needing renewal outreach</p>
+                  </div>
+                  <div className="mt-1 text-xs text-zinc-500">Priority renewal outreach</div>
                 </div>
               </div>
 
-              {/* Monthly Revenue & Plan Breakdown */}
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                <div className="rounded-lg border border-zinc-200 bg-white p-6">
-                  <h2 className="text-base font-semibold text-zinc-950">Monthly Revenue Trend</h2>
-                  <p className="text-xs text-zinc-500 mt-0.5">Settled membership and renewal receipts</p>
-                  <div className="mt-6 space-y-3">
+              {/* Monthly Revenue & Revenue by Plan */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
+                  <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                    Monthly Revenue Trend
+                  </h2>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    Aggregated billing ledger across all active and renewed tiers.
+                  </p>
+
+                  <div className="mt-6 space-y-4">
                     {overview.monthlyRevenue.map((row) => {
-                      const pct = Math.max((row.revenue / maxMonthRev) * 100, 4);
+                      const pct = Math.max(6, Math.round((row.revenue / maxMonthlyRevenue) * 100));
                       return (
-                        <div key={row.billing_month} className="grid grid-cols-[72px_1fr_92px] items-center gap-3 text-xs">
-                          <span className="font-mono text-zinc-600 tabular-nums">{row.billing_month}</span>
-                          <div className="h-6 w-full rounded bg-zinc-100 overflow-hidden">
-                            <div className="h-full rounded bg-orange-600" style={{ width: `${pct}%` }} />
+                        <div key={row.billing_month}>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-mono font-medium tabular-nums text-zinc-900">
+                              {row.billing_month}
+                            </span>
+                            <span className="font-mono tabular-nums text-zinc-600">
+                              {row.transactions} txns ·{' '}
+                              <strong className="text-zinc-950">
+                                {formatCurrency(row.revenue)}
+                              </strong>
+                            </span>
                           </div>
-                          <span className="text-right font-mono font-medium tabular-nums text-zinc-950">
-                            ${row.revenue.toLocaleString('en-US', { minimumFractionDigits: 0 })}
-                          </span>
+                          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-zinc-100">
+                            <div
+                              className="h-full bg-zinc-900"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
                         </div>
                       );
                     })}
                   </div>
-                </div>
+                </section>
 
-                <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
-                  <div className="border-b border-zinc-200 px-6 py-4">
-                    <h2 className="text-base font-semibold text-zinc-950">Revenue by Membership Tier</h2>
-                  </div>
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-zinc-200 bg-stone-50 text-xs font-medium text-zinc-600">
-                        <th className="px-6 py-3">Plan</th>
-                        <th className="px-4 py-3 text-right">Price</th>
-                        <th className="px-4 py-3 text-right">Active</th>
-                        <th className="px-6 py-3 text-right">Cumulative</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100">
-                      {overview.revenueByPlan.map((p) => (
-                        <tr key={p.plan_name} className="hover:bg-stone-50">
-                          <td className="px-6 py-3 font-medium text-zinc-950">{p.plan_name}</td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-600">
-                            ${p.unit_price.toFixed(0)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-950">
-                            {p.active_members}
-                          </td>
-                          <td className="px-6 py-3 text-right font-mono font-medium tabular-nums text-zinc-950">
-                            ${p.cumulative_revenue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Trainer Utilization & Expiring Subscriptions */}
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
-                  <div className="border-b border-zinc-200 px-6 py-4">
-                    <h2 className="text-base font-semibold text-zinc-950">Trainer Utilization</h2>
-                  </div>
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-zinc-200 bg-stone-50 text-xs font-medium text-zinc-600">
-                        <th className="px-6 py-3">Coach</th>
-                        <th className="px-4 py-3 text-right">Classes</th>
-                        <th className="px-4 py-3 text-right">Booked / Seats</th>
-                        <th className="px-6 py-3 text-right">Fill Rate</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100">
-                      {overview.trainerWorkload.map((tr) => (
-                        <tr key={tr.trainer_id} className="hover:bg-stone-50">
-                          <td className="px-6 py-3">
-                            <div className="font-medium text-zinc-950">{tr.trainer_name}</div>
-                            <div className="text-xs text-zinc-500">{tr.specialty}</div>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-700">
-                            {tr.total_sessions}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-700">
-                            {tr.total_bookings} / {tr.total_capacity_seats}
-                          </td>
-                          <td className="px-6 py-3 text-right font-mono font-medium tabular-nums text-zinc-950">
-                            {tr.utilization_pct.toFixed(1)}%
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
-                  <div className="border-b border-zinc-200 px-6 py-4">
-                    <h2 className="text-base font-semibold text-zinc-950">Members Expiring Within 7 Days</h2>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead>
-                        <tr className="border-b border-zinc-200 bg-stone-50 text-xs font-medium text-zinc-600">
-                          <th className="px-6 py-3">Member</th>
-                          <th className="px-4 py-3">Plan</th>
-                          <th className="px-4 py-3 text-right">Ends</th>
-                          <th className="px-6 py-3 text-right">Action</th>
+                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
+                  <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                    Performance by Membership Tier
+                  </h2>
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-zinc-200 text-zinc-500">
+                        <tr>
+                          <th className="py-2 pr-3 font-medium">Plan</th>
+                          <th className="py-2 pr-3 text-right font-medium">Price</th>
+                          <th className="py-2 pr-3 text-right font-medium">Active</th>
+                          <th className="py-2 text-right font-medium">Cumulative Rev</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-100">
-                        {overview.expiringSoon.length === 0 ? (
-                          <tr>
-                            <td colSpan={4} className="px-6 py-8 text-center text-xs text-zinc-500">
-                              No memberships expiring in the next 7 days.
+                        {overview.revenueByPlan.map((tier) => (
+                          <tr key={tier.plan_name} className="hover:bg-stone-50">
+                            <td className="py-2.5 pr-3 font-medium text-zinc-950">
+                              {tier.plan_name}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-600">
+                              {formatCurrency(tier.unit_price)}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-900">
+                              {tier.active_members}
+                            </td>
+                            <td className="py-2.5 text-right font-mono font-semibold tabular-nums text-zinc-950">
+                              {formatCurrency(tier.cumulative_revenue)}
                             </td>
                           </tr>
-                        ) : (
-                          overview.expiringSoon.map((ex) => (
-                            <tr key={ex.subscription_id} className="hover:bg-stone-50">
-                              <td className="px-6 py-3">
-                                <div className="font-medium text-zinc-950">{ex.full_name}</div>
-                                <div className="text-xs text-zinc-500 font-mono">{ex.email}</div>
-                              </td>
-                              <td className="px-4 py-3 text-zinc-700">{ex.plan_name}</td>
-                              <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-amber-700">
-                                {ex.days_remaining}d ({ex.end_date})
-                              </td>
-                              <td className="px-6 py-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const match = members.find((m) => m.member_id === ex.member_id);
-                                    if (match) {
-                                      setRenewTarget(match);
-                                      setRenewPlanId(String(match.plan_id || plans[0]?.plan_id || 2));
-                                    }
-                                  }}
-                                  className="text-xs font-semibold text-orange-600 hover:text-orange-700"
-                                >
-                                  Renew
-                                </button>
-                              </td>
-                            </tr>
-                          ))
-                        )}
+                        ))}
                       </tbody>
                     </table>
                   </div>
-                </div>
+                </section>
+              </div>
+
+              {/* Trainer Workload & Expiring Renewal Queue */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
+                  <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                    Coach Schedule Utilization
+                  </h2>
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-zinc-200 text-zinc-500">
+                        <tr>
+                          <th className="py-2 pr-3 font-medium">Coach</th>
+                          <th className="py-2 pr-3 text-right font-medium">Classes</th>
+                          <th className="py-2 pr-3 text-right font-medium">Booked / Cap</th>
+                          <th className="py-2 text-right font-medium">Fill Rate</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {overview.trainerWorkload.map((tr) => (
+                          <tr key={tr.trainer_id} className="hover:bg-stone-50">
+                            <td className="py-2.5 pr-3">
+                              <div className="font-medium text-zinc-950">{tr.trainer_name}</div>
+                              <div className="text-[11px] text-zinc-500">{tr.specialty}</div>
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
+                              {tr.total_sessions}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-zinc-700">
+                              {tr.total_bookings} / {tr.total_capacity_seats}
+                            </td>
+                            <td className="py-2.5 text-right font-mono font-semibold tabular-nums text-zinc-950">
+                              {tr.utilization_pct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6">
+                  <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                    Expiring Subscriptions (Next 7 Days)
+                  </h2>
+                  {overview.expiringSoon.length === 0 ? (
+                    <p className="mt-4 text-sm text-zinc-500">
+                      No active subscriptions are expiring within the next 7 days.
+                    </p>
+                  ) : (
+                    <div className="mt-4 divide-y divide-zinc-100">
+                      {overview.expiringSoon.map((item) => (
+                        <div
+                          key={item.subscription_id}
+                          className="flex items-center justify-between gap-4 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-zinc-950">
+                              {item.full_name}
+                            </div>
+                            <div className="text-xs text-zinc-500">
+                              {item.plan_name} · Ends{' '}
+                              <span className="font-mono tabular-nums">{item.end_date}</span> (
+                              <span className="font-semibold text-amber-700 tabular-nums">
+                                {item.days_remaining}d left
+                              </span>
+                              )
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openRenewModal(item.member_id, item.full_name)}
+                            className="inline-flex items-center gap-1 rounded bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-500 whitespace-nowrap shrink-0"
+                          >
+                            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                            Renew
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
             </>
-          ) : null}
+          )}
         </div>
       )}
 
       {/* TAB 2: MEMBER DIRECTORY */}
-      {subTab === 'directory' && (
-        <div className="space-y-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-1 flex-wrap items-center gap-3">
-              <div className="relative flex-1 min-w-[220px] max-w-sm">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search member name, email, or phone..."
-                  className="w-full rounded border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm focus:border-zinc-950 focus:outline-none"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-100 p-1">
-                {['All', 'Active', 'Expiring', 'Expired', 'Pending', 'Cancelled'].map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      statusFilter === st ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-600 hover:text-zinc-950'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
-              </div>
+      {activeTab === 'members' && (
+        <section className="rounded-lg border border-zinc-200 bg-white">
+          <div className="flex flex-col gap-4 border-b border-zinc-200 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative flex-1 max-w-sm">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name, email, or phone..."
+                className="w-full rounded border border-zinc-300 pl-9 pr-3 py-2 text-xs text-zinc-950 focus:border-zinc-950 focus:outline-none"
+              />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowWalkInModal(true)}
-              className="inline-flex items-center gap-1.5 rounded bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Register Walk-In
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['All', 'Active', 'Expiring', 'Expired'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    statusFilter === st
+                      ? 'bg-zinc-950 text-white'
+                      : 'bg-stone-100 text-zinc-700 hover:bg-stone-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-zinc-200 bg-stone-50 text-xs font-medium text-zinc-600">
-                    <th className="px-5 py-3">Member</th>
-                    <th className="px-4 py-3">Plan</th>
-                    <th className="px-4 py-3">Period End</th>
-                    <th className="px-4 py-3">Last Check-In</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-5 py-3 text-right">Action</th>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-zinc-200 bg-stone-50 text-zinc-500">
+                <tr>
+                  <th className="px-5 py-3 font-medium">Member</th>
+                  <th className="px-4 py-3 font-medium">Current Plan</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Renewal Date</th>
+                  <th className="px-4 py-3 font-medium">Last Check-In</th>
+                  <th className="px-5 py-3 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {loadingMembers ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-zinc-500">
+                      Loading member directory...
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100">
-                  {members.map((m) => (
+                ) : members.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-zinc-500">
+                      No members match your current search or filter.
+                    </td>
+                  </tr>
+                ) : (
+                  members.map((m) => (
                     <tr key={m.member_id} className="hover:bg-stone-50">
                       <td className="px-5 py-3">
-                        <div className="font-medium text-zinc-950">{m.full_name}</div>
-                        <div className="text-xs font-mono text-zinc-500">
+                        <div className="font-semibold text-zinc-950">{m.full_name}</div>
+                        <div className="font-mono text-[11px] text-zinc-500">
                           {m.email} · {m.phone}
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="text-zinc-900">{m.plan_name || 'None'}</div>
+                        <div className="font-medium text-zinc-900">
+                          {m.plan_name ?? 'No Plan'}
+                        </div>
                         {m.plan_price !== null && (
-                          <div className="text-xs font-mono tabular-nums text-zinc-500">
-                            ${m.plan_price.toFixed(0)}
+                          <div className="font-mono text-[11px] tabular-nums text-zinc-500">
+                            {formatCurrency(m.plan_price)}
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-zinc-700">
-                        {m.end_date || '—'}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-zinc-500">
-                        {m.last_check_in || 'Never'}
-                      </td>
                       <td className="px-4 py-3">
                         <span
-                          className={`text-xs font-medium ${
+                          className={`font-semibold ${
                             m.subscription_status === 'Active'
                               ? 'text-emerald-700'
-                              : m.subscription_status === 'Pending'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
+                              : m.subscription_status === 'Expired'
+                                ? 'text-red-700'
+                                : 'text-zinc-600'
                           }`}
                         >
                           {m.subscription_status}
                         </span>
                       </td>
+                      <td className="px-4 py-3 font-mono tabular-nums text-zinc-700">
+                        {m.end_date ?? '—'}
+                      </td>
+                      <td className="px-4 py-3 font-mono tabular-nums text-zinc-600">
+                        {m.last_check_in ?? 'No visits'}
+                      </td>
                       <td className="px-5 py-3 text-right">
                         <button
                           type="button"
-                          onClick={() => {
-                            setRenewTarget(m);
-                            setRenewPlanId(String(m.plan_id || plans[0]?.plan_id || 2));
-                          }}
-                          className="text-xs font-semibold text-orange-600 hover:text-orange-700 whitespace-nowrap"
+                          onClick={() => openRenewModal(m.member_id, m.full_name, m.plan_id)}
+                          className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 hover:border-zinc-950 whitespace-nowrap"
                         >
                           Renew / Upgrade
                         </button>
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* TAB 3: ATTENDANCE & SESSION OPERATIONS */}
-      {subTab === 'attendance' && attendance && (
-        <div className="space-y-8">
-          {/* Front Desk Quick Check-In */}
-          <div className="rounded-lg border border-zinc-200 bg-white p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2.5 text-sm font-medium text-zinc-950">
-              <UserCheck className="h-4 w-4 text-orange-600" />
-              <span>Front Desk Member Check-In</span>
+      {/* TAB 3: ATTENDANCE & CLASS ROSTERS */}
+      {activeTab === 'attendance' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Front Desk Check-In + Recent Attendance Log */}
+          <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6 space-y-5">
+            <div>
+              <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                Front Desk Check-In Log
+              </h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                Log walk-in arrivals or close open club sessions.
+              </p>
             </div>
-            <div className="flex items-center gap-2">
+
+            <form onSubmit={handleManualCheckIn} className="flex flex-col gap-2 sm:flex-row">
+              <label htmlFor="admin-checkin-select" className="sr-only">
+                Select member to check in
+              </label>
               <select
+                id="admin-checkin-select"
                 value={checkInMemberId}
                 onChange={(e) => setCheckInMemberId(e.target.value)}
-                className="rounded border border-zinc-200 bg-white px-3 py-2 text-sm min-w-[240px]"
+                className="flex-1 rounded border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-zinc-950 focus:outline-none"
               >
                 {members.map((m) => (
                   <option key={m.member_id} value={m.member_id}>
@@ -564,50 +711,48 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                 ))}
               </select>
               <button
-                type="button"
-                onClick={handleStaffCheckIn}
-                className="rounded bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+                type="submit"
+                disabled={busyActionId === 'manual-checkin' || !checkInMemberId}
+                className="inline-flex items-center justify-center gap-1.5 rounded bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                Check In
+                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Log Check-In
               </button>
-            </div>
-          </div>
+            </form>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            {/* Live Floor Check-In Log */}
-            <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
-              <div className="border-b border-zinc-200 bg-stone-50 px-5 py-3.5">
-                <h2 className="text-sm font-semibold text-zinc-950">Live Club Check-In Log</h2>
-              </div>
-              <div className="overflow-x-auto max-h-[520px]">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-zinc-200 bg-white text-xs font-medium text-zinc-600 sticky top-0">
-                      <th className="px-5 py-3">Member</th>
-                      <th className="px-4 py-3">Check-In</th>
-                      <th className="px-5 py-3 text-right">Status / Action</th>
+            {loadingAttendance || !attendance ? (
+              <p className="text-sm text-zinc-500">Loading attendance logs...</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-zinc-200 text-zinc-500">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Member</th>
+                      <th className="py-2 pr-3 font-medium">Check-In</th>
+                      <th className="py-2 text-right font-medium">Status / Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
-                    {attendance.logs.map((log) => (
+                    {attendance.logs.slice(0, 18).map((log) => (
                       <tr key={log.log_id} className="hover:bg-stone-50">
-                        <td className="px-5 py-3">
+                        <td className="py-2.5 pr-3">
                           <div className="font-medium text-zinc-950">{log.full_name}</div>
-                          <div className="text-xs text-zinc-500">{log.plan_name}</div>
+                          <div className="text-[11px] text-zinc-500">{log.plan_name}</div>
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs tabular-nums text-zinc-700">
+                        <td className="py-2.5 pr-3 font-mono tabular-nums text-zinc-700">
                           {log.check_in_time}
                         </td>
-                        <td className="px-5 py-3 text-right">
+                        <td className="py-2.5 text-right">
                           {log.check_out_time ? (
-                            <span className="font-mono text-xs text-zinc-500">
+                            <span className="font-mono tabular-nums text-zinc-500">
                               Out {log.check_out_time.slice(11)}
                             </span>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleStaffCheckOut(log.log_id)}
-                              className="text-xs font-semibold text-orange-600 hover:text-orange-700"
+                              disabled={busyActionId === `checkout-${log.log_id}`}
+                              onClick={() => handleCheckOut(log.log_id)}
+                              className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-900 hover:border-zinc-950 whitespace-nowrap"
                             >
                               Check Out
                             </button>
@@ -618,164 +763,158 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
                   </tbody>
                 </table>
               </div>
+            )}
+          </section>
+
+          {/* Upcoming Class Rosters */}
+          <section className="rounded-lg border border-zinc-200 bg-white p-6 lg:col-span-6 space-y-5">
+            <div>
+              <h2 className="font-display text-xl font-bold uppercase tracking-tight text-zinc-950">
+                Upcoming Class Rosters
+              </h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                Live athlete counts and booking management for scheduled sessions.
+              </p>
             </div>
 
-            {/* Session Attendance Rosters */}
-            <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
-              <div className="border-b border-zinc-200 bg-stone-50 px-5 py-3.5">
-                <h2 className="text-sm font-semibold text-zinc-950">Trainer Session Attendance Rosters</h2>
-              </div>
-              <div className="divide-y divide-zinc-200 max-h-[520px] overflow-y-auto">
-                {attendance.sessionRosters.map((sr) => (
-                  <div key={sr.session_id} className="p-5 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
+            {loadingAttendance || !attendance ? (
+              <p className="text-sm text-zinc-500">Loading class rosters...</p>
+            ) : (
+              <div className="divide-y divide-zinc-200 border-t border-zinc-200">
+                {attendance.sessionRosters.map((roster) => (
+                  <div key={roster.session_id} className="py-4">
+                    <div className="flex items-start justify-between gap-4">
                       <div>
-                        <h3 className="text-sm font-semibold text-zinc-950">{sr.title}</h3>
-                        <p className="text-xs text-zinc-500 font-mono tabular-nums">
-                          {sr.session_date} · {sr.start_time}–{sr.end_time} · Coach {sr.trainer_name}
-                        </p>
+                        <div className="text-sm font-semibold text-zinc-950">{roster.title}</div>
+                        <div className="mt-0.5 text-xs text-zinc-500">
+                          {roster.trainer_name} ·{' '}
+                          <span className="font-mono tabular-nums">
+                            {roster.session_date} {roster.start_time}–{roster.end_time}
+                          </span>
+                        </div>
                       </div>
-                      <span className="font-mono text-xs font-medium tabular-nums text-zinc-700">
-                        {sr.attendees.length} / {sr.max_capacity}
+                      <span className="font-mono text-xs font-semibold tabular-nums text-zinc-800 whitespace-nowrap">
+                        {roster.attendees.length} / {roster.max_capacity}
                       </span>
                     </div>
 
-                    {sr.attendees.length === 0 ? (
-                      <p className="text-xs text-zinc-400">No members booked yet.</p>
+                    {roster.attendees.length === 0 ? (
+                      <p className="mt-2 text-xs text-zinc-400">No bookings yet.</p>
                     ) : (
-                      <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
-                        {sr.attendees.map((att) => (
-                          <div key={att.booking_id} className="inline-flex items-center gap-1.5 text-xs text-zinc-700">
-                            <span>{att.full_name}</span>
+                      <ul className="mt-3 space-y-1.5">
+                        {roster.attendees.map((att) => (
+                          <li
+                            key={att.booking_id}
+                            className="flex items-center justify-between text-xs text-zinc-700"
+                          >
+                            <span>
+                              {att.full_name}{' '}
+                              <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                                ({att.booked_at})
+                              </span>
+                            </span>
                             <button
                               type="button"
-                              onClick={() => handleRemoveBooking(att.booking_id)}
-                              title="Cancel booking"
-                              className="text-zinc-400 hover:text-red-700 font-mono"
+                              disabled={busyActionId === `booking-${att.booking_id}`}
+                              onClick={() => handleCancelBooking(att.booking_id, att.full_name)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 hover:text-red-900"
                             >
-                              &times;
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              Remove
                             </button>
-                          </div>
+                          </li>
                         ))}
-                      </div>
+                      </ul>
                     )}
                   </div>
                 ))}
               </div>
-            </div>
-          </div>
+            )}
+          </section>
         </div>
       )}
 
-      {/* Walk-In Registration Modal */}
-      {showWalkInModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4">
-          <div className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
-              <h2 className="font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
-                Register Walk-In Member
-              </h2>
+      {/* Renew / Upgrade Modal */}
+      {renewTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="renew-modal-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4">
+              <div>
+                <p className="text-xs text-zinc-500">Atomic Subscription Renewal</p>
+                <h3
+                  id="renew-modal-title"
+                  className="mt-1 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950"
+                >
+                  {renewTarget.full_name}
+                </h3>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowWalkInModal(false)}
-                className="text-xs font-medium text-zinc-500 hover:text-zinc-900"
+                onClick={() => setRenewTarget(null)}
+                aria-label="Close renewal dialog"
+                className="rounded p-1 text-zinc-500 hover:bg-zinc-100"
               >
-                Close
+                <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleWalkInSubmit} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Full Name</label>
-                  <input
-                    required
-                    type="text"
-                    value={walkInForm.full_name}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, full_name: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Email</label>
-                  <input
-                    required
-                    type="email"
-                    value={walkInForm.email}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, email: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Phone</label>
-                  <input
-                    required
-                    type="text"
-                    value={walkInForm.phone}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, phone: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Date of Birth</label>
-                  <input
-                    required
-                    type="date"
-                    value={walkInForm.date_of_birth}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, date_of_birth: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Emergency Contact</label>
-                  <input
-                    required
-                    type="text"
-                    value={walkInForm.emergency_contact}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, emergency_contact: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Plan</label>
-                  <select
-                    value={walkInForm.plan_id}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, plan_id: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 bg-white px-3 py-2 text-sm"
-                  >
-                    {plans.map((p) => (
-                      <option key={p.plan_id} value={p.plan_id}>
-                        {p.plan_name} (${p.price.toFixed(0)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Payment Method</label>
-                  <select
-                    value={walkInForm.payment_method}
-                    onChange={(e) => setWalkInForm((f) => ({ ...f, payment_method: e.target.value }))}
-                    className="w-full rounded border border-zinc-200 bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="Card">Card</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Cash">Cash</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
-                  </select>
-                </div>
+
+            <form onSubmit={handleRenewSubmit} className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="renew-plan" className="block text-xs font-medium text-zinc-700">
+                  Target Membership Plan
+                </label>
+                <select
+                  id="renew-plan"
+                  value={renewPlanId}
+                  onChange={(e) => setRenewPlanId(Number(e.target.value))}
+                  className="mt-1.5 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                >
+                  {plans.map((p) => (
+                    <option key={p.plan_id} value={p.plan_id}>
+                      {p.plan_name} — {formatCurrency(p.price)} ({p.duration_days} days)
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex justify-end gap-3 pt-2">
+
+              <div>
+                <label htmlFor="renew-method" className="block text-xs font-medium text-zinc-700">
+                  Payment Method
+                </label>
+                <select
+                  id="renew-method"
+                  value={renewMethod}
+                  onChange={(e) =>
+                    setRenewMethod(e.target.value as 'Card' | 'ACH' | 'Apple Pay' | 'Cash')
+                  }
+                  className="mt-1.5 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                >
+                  <option value="Card">Card</option>
+                  <option value="Apple Pay">Apple Pay</option>
+                  <option value="ACH">ACH</option>
+                  <option value="Cash">Cash</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 border-t border-zinc-200 pt-4">
                 <button
                   type="button"
-                  onClick={() => setShowWalkInModal(false)}
-                  className="rounded border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700"
+                  onClick={() => setRenewTarget(null)}
+                  className="rounded border border-zinc-300 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded bg-orange-600 px-5 py-2 text-xs font-semibold text-white hover:bg-orange-500"
+                  disabled={renewSaving}
+                  className="rounded bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50"
                 >
-                  Register &amp; Activate
+                  {renewSaving ? 'Processing...' : 'Confirm Renewal'}
                 </button>
               </div>
             </form>
@@ -783,66 +922,163 @@ export function AdminDashboardView({ plans, onDataMutated }: AdminDashboardViewP
         </div>
       )}
 
-      {/* Renew / Upgrade Plan Modal */}
-      {renewTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4">
-          <div className="w-full max-w-md rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
+      {/* Walk-In Registration Modal */}
+      {walkInOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="walkin-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4">
               <div>
-                <h2 className="font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
-                  Renew / Upgrade Plan
-                </h2>
-                <p className="text-xs text-zinc-500">{renewTarget.full_name} · {renewTarget.email}</p>
+                <p className="text-xs text-zinc-500">Front Desk Enrollment</p>
+                <h3
+                  id="walkin-modal-title"
+                  className="mt-1 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950"
+                >
+                  Register Walk-In Member
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setRenewTarget(null)}
-                className="text-xs font-medium text-zinc-500 hover:text-zinc-900"
+                onClick={() => setWalkInOpen(false)}
+                aria-label="Close walk-in registration dialog"
+                className="rounded p-1 text-zinc-500 hover:bg-zinc-100"
               >
-                Close
+                <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleRenewSubmit} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">Select Plan</label>
-                <select
-                  value={renewPlanId}
-                  onChange={(e) => setRenewPlanId(e.target.value)}
-                  className="w-full rounded border border-zinc-200 bg-white px-3 py-2 text-sm"
-                >
-                  {plans.map((p) => (
-                    <option key={p.plan_id} value={p.plan_id}>
-                      {p.plan_name} — ${p.price.toFixed(2)} ({p.duration_days} days)
-                    </option>
-                  ))}
-                </select>
+
+            <form onSubmit={handleWalkInSubmit} className="mt-5 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="walkin-name" className="block text-xs font-medium text-zinc-700">
+                    Full Name
+                  </label>
+                  <input
+                    id="walkin-name"
+                    type="text"
+                    required
+                    value={walkInName}
+                    onChange={(e) => setWalkInName(e.target.value)}
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="walkin-email" className="block text-xs font-medium text-zinc-700">
+                    Email
+                  </label>
+                  <input
+                    id="walkin-email"
+                    type="email"
+                    required
+                    value={walkInEmail}
+                    onChange={(e) => setWalkInEmail(e.target.value)}
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">Payment Method</label>
-                <select
-                  value={renewMethod}
-                  onChange={(e) => setRenewMethod(e.target.value)}
-                  className="w-full rounded border border-zinc-200 bg-white px-3 py-2 text-sm"
-                >
-                  <option value="Card">Card</option>
-                  <option value="UPI">UPI</option>
-                  <option value="Cash">Cash</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                </select>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="walkin-phone" className="block text-xs font-medium text-zinc-700">
+                    Phone
+                  </label>
+                  <input
+                    id="walkin-phone"
+                    type="tel"
+                    required
+                    value={walkInPhone}
+                    onChange={(e) => setWalkInPhone(e.target.value)}
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="walkin-dob" className="block text-xs font-medium text-zinc-700">
+                    Date of Birth
+                  </label>
+                  <input
+                    id="walkin-dob"
+                    type="date"
+                    required
+                    value={walkInDob}
+                    onChange={(e) => setWalkInDob(e.target.value)}
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm tabular-nums focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
               </div>
-              <div className="flex justify-end gap-3 pt-2">
+
+              <div>
+                <label
+                  htmlFor="walkin-emergency"
+                  className="block text-xs font-medium text-zinc-700"
+                >
+                  Emergency Contact
+                </label>
+                <input
+                  id="walkin-emergency"
+                  type="text"
+                  required
+                  value={walkInEmergency}
+                  onChange={(e) => setWalkInEmergency(e.target.value)}
+                  className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="walkin-plan" className="block text-xs font-medium text-zinc-700">
+                    Plan
+                  </label>
+                  <select
+                    id="walkin-plan"
+                    value={walkInPlanId}
+                    onChange={(e) => setWalkInPlanId(Number(e.target.value))}
+                    className="mt-1 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  >
+                    {plans.map((p) => (
+                      <option key={p.plan_id} value={p.plan_id}>
+                        {p.plan_name} ({formatCurrency(p.price)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="walkin-method"
+                    className="block text-xs font-medium text-zinc-700"
+                  >
+                    Payment Method
+                  </label>
+                  <select
+                    id="walkin-method"
+                    value={walkInMethod}
+                    onChange={(e) => setWalkInMethod(e.target.value as 'Card' | 'Cash' | 'ACH')}
+                    className="mt-1 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                  >
+                    <option value="Card">Card</option>
+                    <option value="Cash">Cash</option>
+                    <option value="ACH">ACH</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 border-t border-zinc-200 pt-4">
                 <button
                   type="button"
-                  onClick={() => setRenewTarget(null)}
-                  className="rounded border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700"
+                  onClick={() => setWalkInOpen(false)}
+                  className="rounded border border-zinc-300 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded bg-zinc-950 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                  disabled={walkInSaving}
+                  className="rounded bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50"
                 >
-                  Confirm &amp; Record Payment
+                  {walkInSaving ? 'Registering...' : 'Activate Member'}
                 </button>
               </div>
             </form>

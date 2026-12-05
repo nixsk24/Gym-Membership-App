@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowRight, Check } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowRight, Check, Dumbbell, Flame, Snowflake, X } from 'lucide-react';
 import type { MembershipPlan, SitePage } from '../types.ts';
 
 interface HomeAndPlansViewProps {
@@ -10,369 +10,571 @@ interface HomeAndPlansViewProps {
   joinTriggerCount: number;
 }
 
+interface JoinReceipt {
+  member_id: number;
+  full_name: string;
+  email: string;
+  plan_name: string;
+  amount_paid: number;
+  start_date: string;
+  end_date: string;
+  transaction_ref: string;
+}
+
+const HERO_IMAGE = '/src/assets/images/hero_athletic_club_1796273153334.jpg';
+
+const FACILITY_ZONES = [
+  {
+    index: '01.',
+    title: 'Calibrated Strength Floor',
+    spec: '12 Competition Platforms · Eleiko & Rogue Bars · 5–120 lb Dumbbells',
+    summary:
+      'Dedicated Olympic lifting bays and calibrated steel racks spaced for uninterrupted compound work, even during peak morning and evening training blocks.',
+    image: '/src/assets/images/zone_strength_floor_1796273153940.jpg',
+    alt: 'Calibrated barbell strength floor with competition steel power racks and oak lifting platforms',
+    spanClass: 'lg:col-span-2',
+    fallbackIcon: Dumbbell,
+  },
+  {
+    index: '02.',
+    title: 'Conditioning & Sled Turf',
+    spec: '35-Meter Sprint Lane · Concept2 Ergs · Weighted Sleds',
+    summary:
+      'Skylit indoor turf built for interval pacing, Hyrox engine work, and small-group metabolic sessions capped at 12 athletes.',
+    image: '/src/assets/images/zone_conditioning_turf_1796273154648.jpg',
+    alt: 'Metabolic conditioning studio with charcoal sprint turf lane, Concept2 rowers, and assault bikes',
+    spanClass: 'lg:col-span-1',
+    fallbackIcon: Flame,
+  },
+  {
+    index: '03.',
+    title: 'Contrast Recovery Suite',
+    spec: '195°F Nordic Cedar Sauna · 44°F Basalt Cold Plunge · Mobility Alcove',
+    summary:
+      'Purpose-built post-session recovery combining dry heat, chilled plunge immersion, and quiet breathwork space included with Performance and Annual tiers.',
+    image: '/src/assets/images/zone_recovery_suite_1796273154078.jpg',
+    alt: 'Nordic cedar sauna alongside a dark basalt stone cold plunge pool in the recovery suite',
+    spanClass: 'lg:col-span-3',
+    fallbackIcon: Snowflake,
+  },
+];
+
+const PLAN_AUDIENCE: Record<string, string> = {
+  'Open Floor': 'For self-guided strength athletes',
+  'Performance Club': 'Most chosen · Full classes & recovery',
+  'Quarterly Athlete': 'For 12-week structured training blocks',
+  'Founders Annual': 'All-access priority & year-round coaching',
+};
+
+function formatCurrency(value: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: value % 1 === 0 ? 0 : 2,
+  }).format(value);
+}
+
 export function HomeAndPlansView({
   plans,
   loadingPlans,
   onJoinSuccess,
   onNavigate,
+  joinTriggerCount,
 }: HomeAndPlansViewProps) {
-  const [selectedPlan, setSelectedPlan] = useState<MembershipPlan | null>(null);
   const [heroImgError, setHeroImgError] = useState(false);
-  const [deckImgError, setDeckImgError] = useState(false);
-  const [recoveryImgError, setRecoveryImgError] = useState(false);
+  const [zoneImgErrors, setZoneImgErrors] = useState<Record<string, boolean>>({});
 
-  const [form, setForm] = useState({
-    full_name: '',
-    email: '',
-    phone: '',
-    date_of_birth: '1997-06-15',
-    emergency_contact: '',
-    payment_method: 'Card',
-  });
+  const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [dob, setDob] = useState('1994-06-15');
+  const [emergencyContact, setEmergencyContact] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'Card' | 'Apple Pay' | 'ACH'>('Card');
+
   const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<{
-    full_name: string;
-    email: string;
-    plan_name: string;
-    amount_paid: number;
-    start_date: string;
-    end_date: string;
-    transaction_ref: string;
-  } | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<JoinReceipt | null>(null);
 
-  function openJoinForPlan(plan: MembershipPlan) {
-    setSelectedPlan(plan);
-    setFormError(null);
-    setConfirmation(null);
+  useEffect(() => {
+    if (plans.length > 0 && selectedPlanId === null) {
+      const preferred = plans.find((p) => p.plan_name === 'Performance Club') ?? plans[0];
+      setSelectedPlanId(preferred.plan_id);
+    }
+  }, [plans, selectedPlanId]);
+
+  useEffect(() => {
+    if (joinTriggerCount > 0 && plans.length > 0) {
+      const preferred = plans.find((p) => p.plan_name === 'Performance Club') ?? plans[0];
+      setSelectedPlanId(preferred.plan_id);
+    }
+  }, [joinTriggerCount, plans]);
+
+  const selectedPlan = plans.find((p) => p.plan_id === selectedPlanId) ?? plans[0] ?? null;
+
+  function openCheckoutForPlan(planId: number) {
+    setSelectedPlanId(planId);
+    setSubmitError(null);
+    setReceipt(null);
+    setCheckoutOpen(true);
   }
 
   async function handleJoinSubmit(e: FormEvent) {
     e.preventDefault();
     if (!selectedPlan) return;
+
     setSubmitting(true);
-    setFormError(null);
+    setSubmitError(null);
 
     try {
       const res = await fetch('/api/join', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...form,
+          full_name: fullName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          date_of_birth: dob,
+          emergency_contact: emergencyContact.trim(),
           plan_id: selectedPlan.plan_id,
+          payment_method: paymentMethod,
         }),
       });
-      const json = await res.json();
+
+      const body = await res.json();
       if (!res.ok) {
-        setFormError(json.error || 'Unable to complete registration.');
+        setSubmitError(body.error || 'Could not complete membership enrollment.');
         return;
       }
-      setConfirmation(json);
-      setForm({
-        full_name: '',
-        email: '',
-        phone: '',
-        date_of_birth: '1997-06-15',
-        emergency_contact: '',
-        payment_method: 'Card',
-      });
-      onJoinSuccess(json.email);
+
+      const confirmed = body as JoinReceipt;
+      setReceipt(confirmed);
+      onJoinSuccess(confirmed.email);
     } catch {
-      setFormError('Network error while processing membership registration.');
+      setSubmitError('Network error while processing enrollment. Please try again.');
     } finally {
       setSubmitting(false);
     }
   }
 
-  const featuredPlan = plans.find((p) => p.plan_name.toLowerCase().includes('pro')) || plans[1] || plans[0];
-
   return (
-    <div className="space-y-20 pb-16">
-      {/* 1. Architectural Hero Section */}
-      <section className="relative overflow-hidden bg-zinc-950 text-white">
-        <div className="relative mx-auto max-w-[1280px]">
-          <div className="relative min-h-[540px] lg:min-h-[600px] flex items-center">
-            {!heroImgError ? (
-              <img
-                src="/src/assets/images/hero_ironpulse_gym_1796268785785.jpg"
-                alt="IRONPULSE ATHLETICS calibrated strength floor and squat racks"
-                referrerPolicy="no-referrer"
-                onError={() => setHeroImgError(true)}
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            ) : (
-              <div className="absolute inset-0 bg-gradient-to-br from-zinc-900 via-zinc-950 to-stone-900" />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-r from-zinc-950/92 via-zinc-950/75 to-zinc-950/30" />
-
-            <div className="relative z-10 max-w-2xl px-6 py-20 lg:py-24">
-              <p className="text-xs font-medium tracking-wide text-orange-400">
-                San Francisco Performance Club · Open 05:00 – 23:00 Daily
-              </p>
-              <h1
-                className="mt-4 font-display font-bold tracking-tight text-white uppercase leading-[0.98]"
-                style={{ fontSize: 'clamp(2.75rem, 5vw, 4.5rem)', textWrap: 'balance' }}
-              >
-                Built for Measurable Strength &amp; Daily Conditioning
-              </h1>
-              <p className="mt-5 max-w-xl text-base leading-relaxed text-zinc-200">
-                Calibrated Olympic platforms, a 40-meter indoor turf track, contrast sauna recovery, and small-group coaching capped at 14 athletes per floor session.
-              </p>
-
-              <div className="mt-8 flex flex-wrap items-center gap-4">
-                <a
-                  href="#membership-plans"
-                  className="inline-flex items-center gap-2 rounded bg-orange-600 px-6 py-3 text-sm font-semibold text-white hover:bg-orange-500 transition-colors whitespace-nowrap shrink-0"
+    <div className="bg-stone-50 text-zinc-950">
+      {/* 1. Hero Section — Asymmetric Editorial Split */}
+      <section className="border-b border-zinc-200 bg-white">
+        <div className="mx-auto max-w-[1280px] px-6 py-12 lg:py-16">
+          <div className="grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12">
+            <div className="flex flex-col justify-between lg:col-span-5">
+              <div>
+                <p className="text-xs font-medium tracking-wide text-zinc-500">
+                  740 Brannan St, San Francisco · Open Daily 05:00–23:00
+                </p>
+                <h1
+                  className="mt-4 font-display font-bold uppercase tracking-tight text-zinc-950 leading-[0.96] text-balance"
+                  style={{ fontSize: 'clamp(2.75rem, 4.8vw, 4.25rem)' }}
                 >
-                  Choose Membership
-                  <ArrowRight className="h-4 w-4" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('classes')}
-                  className="inline-flex items-center rounded border border-zinc-600 bg-zinc-950/50 px-5 py-3 text-sm font-medium text-white hover:bg-zinc-900 transition-colors whitespace-nowrap shrink-0"
-                >
-                  View Class Schedule
-                </button>
+                  Built for Serious Strength &amp; Engine Work.
+                </h1>
+                <p className="mt-6 max-w-md text-base leading-relaxed text-zinc-600">
+                  Calibrated competition racks, coach-led small-group conditioning, and Nordic
+                  contrast recovery under one roof in SoMa. Capped membership keeps every platform
+                  ready when you walk in.
+                </p>
+
+                <div className="mt-8 flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document
+                        .getElementById('membership-plans')
+                        ?.scrollIntoView({ behavior: 'smooth' })
+                    }
+                    className="inline-flex items-center gap-2 rounded bg-orange-600 px-6 py-3 text-sm font-semibold text-white hover:bg-orange-500 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
+                  >
+                    Compare Memberships
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('classes')}
+                    className="inline-flex items-center gap-1.5 px-3 py-3 text-sm font-medium text-zinc-800 hover:text-orange-600 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Browse Class Schedule
+                  </button>
+                </div>
               </div>
+
+              <div className="mt-10 border-t border-zinc-200 pt-6">
+                <p className="text-xs text-zinc-500">
+                  Already a member?{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('portal')}
+                    className="font-semibold text-zinc-900 underline underline-offset-4 hover:text-orange-600"
+                  >
+                    Check in or view receipts in the Member Portal
+                  </button>
+                </p>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <div className="relative h-full min-h-[320px] overflow-hidden rounded-lg border border-zinc-200 bg-zinc-900">
+                {!heroImgError ? (
+                  <img
+                    src={HERO_IMAGE}
+                    alt="IRONPULSE ATHLETICS strength floor with Olympic squat racks, walnut platforms, and sled turf"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgError(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full min-h-[360px] flex-col items-center justify-center bg-gradient-to-br from-zinc-900 to-zinc-800 p-8 text-center text-zinc-200">
+                    <Dumbbell className="h-10 w-10 text-orange-500" aria-hidden="true" />
+                    <p className="mt-3 font-display text-2xl font-bold uppercase tracking-tight">
+                      IRONPULSE ATHLETICS · SoMa Flagship
+                    </p>
+                  </div>
+                )}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-zinc-950/80 via-zinc-950/30 to-transparent p-6">
+                  <p className="text-xs font-medium text-zinc-200">
+                    Main Training Hall · 12 Calibrated Platforms · 35m Indoor Sled Turf
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Full-Width 4-Column Quantified Proof Strip */}
+          <div className="mt-12 grid grid-cols-2 gap-6 border-t border-zinc-200 pt-8 lg:grid-cols-4">
+            <div>
+              <div className="font-mono text-2xl font-semibold text-zinc-950 tabular-nums">
+                18,500 sq ft
+              </div>
+              <div className="mt-1 text-xs text-zinc-500">Single-level concrete training hall</div>
+            </div>
+            <div>
+              <div className="font-mono text-2xl font-semibold text-zinc-950 tabular-nums">
+                12 Racks
+              </div>
+              <div className="mt-1 text-xs text-zinc-500">Competition Olympic &amp; power bays</div>
+            </div>
+            <div>
+              <div className="font-mono text-2xl font-semibold text-zinc-950 tabular-nums">
+                6–12 Cap
+              </div>
+              <div className="mt-1 text-xs text-zinc-500">Strict class limit enforced live</div>
+            </div>
+            <div>
+              <div className="font-mono text-2xl font-semibold text-zinc-950 tabular-nums">
+                195°F / 44°F
+              </div>
+              <div className="mt-1 text-xs text-zinc-500">Cedar sauna &amp; basalt plunge suite</div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. Facility Highlights (Asymmetric Bento Grid) */}
-      <section className="mx-auto max-w-[1280px] px-6 space-y-10">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between border-b border-zinc-200 pb-6">
-          <div>
-            <h2 className="font-display text-3xl font-bold uppercase tracking-tight text-zinc-950 sm:text-4xl">
-              Three Training Zones Under One Roof
-            </h2>
-            <p className="mt-2 max-w-2xl text-sm text-zinc-600">
-              Every square foot is engineered around progressive barbell training, threshold conditioning, and thermal recovery.
-            </p>
-          </div>
-          <span className="font-mono text-xs text-zinc-500 tabular-nums">
-            18,400 sq ft · 14 lifting platforms · 4°C plunge
-          </span>
+      {/* 2. Facility Zones — Asymmetric Bento Grid */}
+      <section className="mx-auto max-w-[1280px] px-6 py-16">
+        <div className="max-w-2xl">
+          <h2 className="font-display text-3xl font-bold uppercase tracking-tight text-zinc-950 sm:text-4xl">
+            Three Purpose-Built Training Environments
+          </h2>
+          <p className="mt-3 text-sm leading-relaxed text-zinc-600">
+            Every square foot is organized by modality so heavy barbell sessions, high-output erg
+            intervals, and thermal recovery never collide.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
-          {/* Asymmetric Wide Card */}
-          <div className="lg:col-span-7 overflow-hidden rounded-lg border border-zinc-200 bg-white flex flex-col">
-            <div className="aspect-[4/3] w-full overflow-hidden bg-zinc-100">
-              {!deckImgError ? (
-                <img
-                  src="/src/assets/images/facility_lifting_deck_1796268784811.jpg"
-                  alt="Calibrated Eleiko and Rogue lifting platforms at IRONPULSE ATHLETICS"
-                  referrerPolicy="no-referrer"
-                  onError={() => setDeckImgError(true)}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full items-center justify-center bg-zinc-900 text-sm text-zinc-400">
-                  Olympic Lifting Deck
+        <div className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-3">
+          {FACILITY_ZONES.map((zone) => {
+            const FallbackIcon = zone.fallbackIcon;
+            const isWideRecovery = zone.spanClass === 'lg:col-span-3';
+            return (
+              <article
+                key={zone.title}
+                className={`overflow-hidden rounded-lg border border-zinc-200 bg-white ${zone.spanClass} ${
+                  isWideRecovery ? 'grid grid-cols-1 lg:grid-cols-12' : 'flex flex-col'
+                }`}
+              >
+                <div
+                  className={`relative overflow-hidden bg-zinc-900 ${
+                    isWideRecovery ? 'lg:col-span-7 min-h-[260px]' : 'aspect-[4/3]'
+                  }`}
+                >
+                  {!zoneImgErrors[zone.title] ? (
+                    <img
+                      src={zone.image}
+                      alt={zone.alt}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setZoneImgErrors((prev) => ({ ...prev, [zone.title]: true }))
+                      }
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full min-h-[220px] flex-col items-center justify-center bg-zinc-900 p-6 text-zinc-300">
+                      <FallbackIcon className="h-8 w-8 text-orange-500" aria-hidden="true" />
+                      <span className="mt-2 font-display text-lg uppercase">{zone.title}</span>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-            <div className="p-6 space-y-2">
-              <div className="text-xs font-medium text-zinc-500">01 · Strength &amp; Olympic Platforms</div>
-              <h3 className="text-lg font-semibold text-zinc-950">Calibrated Steel &amp; Half-Rack Bays</h3>
-              <p className="text-sm leading-relaxed text-zinc-600">
-                Fourteen competition-spec oak and rubber platforms stocked with calibrated kilo plates, specialty trap bars, and velocity-tracking racks.
-              </p>
-            </div>
-          </div>
 
-          {/* Right Column Stacked Photo + Editorial Capabilities */}
-          <div className="lg:col-span-5 flex flex-col gap-6">
-            <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white flex-1 flex flex-col">
-              <div className="aspect-[4/3] w-full overflow-hidden bg-zinc-100">
-                {!recoveryImgError ? (
-                  <img
-                    src="/src/assets/images/facility_recovery_suite_1796268786501.jpg"
-                    alt="Cedar sauna, cold plunge, and indoor sprint turf track"
-                    referrerPolicy="no-referrer"
-                    onError={() => setRecoveryImgError(true)}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center bg-zinc-900 text-sm text-zinc-400">
-                    Contrast Recovery &amp; Sprint Turf
+                <div
+                  className={`flex flex-col justify-between p-6 ${
+                    isWideRecovery ? 'lg:col-span-5 lg:p-8' : 'flex-1'
+                  }`}
+                >
+                  <div>
+                    <p className="text-xs font-medium text-zinc-500">{zone.spec}</p>
+                    <h3 className="mt-2 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
+                      {zone.index} {zone.title}
+                    </h3>
+                    <p className="mt-3 text-sm leading-relaxed text-zinc-600">{zone.summary}</p>
                   </div>
-                )}
-              </div>
-              <div className="p-6 space-y-2">
-                <div className="text-xs font-medium text-zinc-500">02 · Conditioning Turf &amp; Contrast Suite</div>
-                <h3 className="text-lg font-semibold text-zinc-950">Sprint Lanes, Cedar Sauna &amp; Cold Plunge</h3>
-                <p className="text-sm leading-relaxed text-zinc-600">
-                  Transition directly from sled pushes and ergometer intervals to a 90°C dry cedar sauna and 4°C filtered cold plunge.
-                </p>
-              </div>
-            </div>
-          </div>
+                </div>
+              </article>
+            );
+          })}
         </div>
       </section>
 
       {/* 3. Dynamic Membership Tiers */}
-      <section id="membership-plans" className="mx-auto max-w-[1280px] px-6 space-y-10">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between border-b border-zinc-200 pb-6">
-          <div>
-            <h2 className="font-display text-3xl font-bold uppercase tracking-tight text-zinc-950 sm:text-4xl">
-              Membership Tiers
-            </h2>
-            <p className="mt-2 text-sm text-zinc-600">
-              Transparent pricing with zero initiation fees. Select a tier to enroll immediately.
+      <section id="membership-plans" className="border-t border-zinc-200 bg-white">
+        <div className="mx-auto max-w-[1280px] px-6 py-16">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div className="max-w-xl">
+              <h2 className="font-display text-3xl font-bold uppercase tracking-tight text-zinc-950 sm:text-4xl">
+                Transparent Membership Tiers
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-zinc-600">
+                No initiation gimmicks or hidden annual facility surcharges. Select a tier to
+                activate your membership and receive an instant transaction receipt.
+              </p>
+            </div>
+            <p className="text-xs text-zinc-500">
+              All memberships include locker service, towel program, and digital check-in.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('portal')}
-            className="text-xs font-medium text-orange-600 hover:text-orange-700 whitespace-nowrap shrink-0 self-start md:self-auto"
-          >
-            Already a member? Open Member Portal &rarr;
-          </button>
-        </div>
 
-        {loadingPlans ? (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-80 rounded-lg border border-zinc-200 bg-white animate-pulse" />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4 items-stretch">
-            {plans.map((plan) => {
-              const isHighlighted = featuredPlan?.plan_id === plan.plan_id;
-              return (
+          {loadingPlans ? (
+            <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
+              {[1, 2, 3, 4].map((skeleton) => (
                 <div
-                  key={plan.plan_id}
-                  className={`flex flex-col justify-between rounded-lg border p-6 transition-colors ${
-                    isHighlighted
-                      ? 'border-zinc-950 bg-zinc-950 text-white'
-                      : 'border-zinc-200 bg-white text-zinc-950'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-2xl font-bold uppercase tracking-tight">
-                        {plan.plan_name}
-                      </h3>
-                      {isHighlighted && (
-                        <span className="text-xs font-medium text-orange-400">Most Popular</span>
-                      )}
-                    </div>
+                  key={skeleton}
+                  className="h-[340px] rounded-lg border border-zinc-200 bg-stone-50 p-6 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : plans.length === 0 ? (
+            <div className="mt-10 rounded-lg border border-zinc-200 bg-stone-50 p-10 text-center">
+              <p className="text-sm font-medium text-zinc-900">
+                Membership tiers are currently unavailable.
+              </p>
+              <p className="mt-1 text-xs text-zinc-500">
+                Please refresh the page in a moment to reload club pricing.
+              </p>
+            </div>
+          ) : (
+            <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
+              {plans.map((plan) => {
+                const isFeatured = plan.plan_name === 'Performance Club';
+                const dailyRate = plan.price / plan.duration_days;
+                const audience = PLAN_AUDIENCE[plan.plan_name] ?? `${plan.duration_days}-day club pass`;
 
-                    <div className="mt-4 flex items-baseline gap-1.5">
-                      <span className="font-mono text-3xl font-semibold tabular-nums">
-                        ${plan.price.toFixed(0)}
-                      </span>
-                      <span className={`text-xs ${isHighlighted ? 'text-zinc-400' : 'text-zinc-500'}`}>
-                        / {plan.duration_days === 365 ? 'year' : `${plan.duration_days} days`}
-                      </span>
-                    </div>
-
-                    <p
-                      className={`mt-4 text-sm leading-relaxed ${
-                        isHighlighted ? 'text-zinc-300' : 'text-zinc-600'
-                      }`}
-                    >
-                      {plan.description}
-                    </p>
-
-                    <ul
-                      className={`mt-6 space-y-2.5 border-t pt-5 text-xs ${
-                        isHighlighted ? 'border-zinc-800 text-zinc-200' : 'border-zinc-100 text-zinc-700'
-                      }`}
-                    >
-                      <li className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-orange-500" />
-                        <span>{plan.duration_days}-day club access pass</span>
-                      </li>
-                      <li className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-orange-500" />
-                        <span>
-                          {plan.personal_training_sessions > 0
-                            ? `${plan.personal_training_sessions} coaching sessions included`
-                            : 'Full strength & cardio floor access'}
-                        </span>
-                      </li>
-                      <li className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-orange-500" />
-                        <span>Digital check-in &amp; class booking</span>
-                      </li>
-                    </ul>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => openJoinForPlan(plan)}
-                    className={`mt-8 w-full rounded py-2.5 px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      isHighlighted
-                        ? 'bg-orange-600 text-white hover:bg-orange-500'
-                        : 'bg-zinc-950 text-white hover:bg-zinc-800'
+                return (
+                  <div
+                    key={plan.plan_id}
+                    className={`flex flex-col justify-between rounded-lg border p-6 transition-colors ${
+                      isFeatured
+                        ? 'border-zinc-950 bg-zinc-950 text-white'
+                        : 'border-zinc-200 bg-stone-50 text-zinc-950'
                     }`}
                   >
-                    Join {plan.plan_name}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                    <div>
+                      <p
+                        className={`text-xs font-medium ${
+                          isFeatured ? 'text-orange-400' : 'text-zinc-500'
+                        }`}
+                      >
+                        {audience}
+                      </p>
+                      <h3 className="mt-2 font-display text-2xl font-bold uppercase tracking-tight">
+                        {plan.plan_name}
+                      </h3>
+
+                      <div className="mt-5 flex items-baseline gap-2">
+                        <span className="font-mono text-3xl font-semibold tabular-nums">
+                          {formatCurrency(plan.price)}
+                        </span>
+                        <span
+                          className={`text-xs tabular-nums ${
+                            isFeatured ? 'text-zinc-400' : 'text-zinc-500'
+                          }`}
+                        >
+                          / {plan.duration_days} days
+                        </span>
+                      </div>
+                      <p
+                        className={`mt-1 font-mono text-xs tabular-nums ${
+                          isFeatured ? 'text-zinc-400' : 'text-zinc-500'
+                        }`}
+                      >
+                        {formatCurrency(dailyRate)} per day
+                      </p>
+
+                      <p
+                        className={`mt-5 border-t pt-5 text-sm leading-relaxed ${
+                          isFeatured
+                            ? 'border-zinc-800 text-zinc-300'
+                            : 'border-zinc-200 text-zinc-600'
+                        }`}
+                      >
+                        {plan.description}
+                      </p>
+
+                      <dl
+                        className={`mt-5 space-y-2 border-t pt-4 text-xs ${
+                          isFeatured ? 'border-zinc-800' : 'border-zinc-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <dt className={isFeatured ? 'text-zinc-400' : 'text-zinc-500'}>
+                            Term Length
+                          </dt>
+                          <dd className="font-mono font-medium tabular-nums">
+                            {plan.duration_days} days
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className={isFeatured ? 'text-zinc-400' : 'text-zinc-500'}>
+                            1-on-1 Coaching
+                          </dt>
+                          <dd className="font-mono font-medium tabular-nums">
+                            {plan.personal_training_sessions > 0
+                              ? `${plan.personal_training_sessions} sessions`
+                              : 'Add-on available'}
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className={isFeatured ? 'text-zinc-400' : 'text-zinc-500'}>
+                            Open Floor Hours
+                          </dt>
+                          <dd className="font-mono font-medium tabular-nums">05:00–23:00</dd>
+                        </div>
+                      </dl>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openCheckoutForPlan(plan.plan_id)}
+                      className={`mt-8 w-full rounded px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 ${
+                        isFeatured
+                          ? 'bg-orange-600 text-white hover:bg-orange-500'
+                          : 'bg-zinc-950 text-white hover:bg-zinc-800'
+                      }`}
+                    >
+                      Join {plan.plan_name}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </section>
 
-      {/* Join Now Sign-Up Modal */}
-      {selectedPlan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4">
-          <div className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
-            <div className="flex items-start justify-between border-b border-zinc-200 pb-4">
+      {/* 4. Join Now Checkout Modal */}
+      {checkoutOpen && selectedPlan && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="join-modal-title"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg border border-zinc-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4">
               <div>
-                <h2 className="font-display text-2xl font-bold uppercase tracking-tight text-zinc-950">
-                  Join IRONPULSE — {selectedPlan.plan_name}
-                </h2>
-                <p className="mt-0.5 text-xs text-zinc-500 font-mono tabular-nums">
-                  ${selectedPlan.price.toFixed(2)} · {selectedPlan.duration_days} days ·{' '}
-                  {selectedPlan.personal_training_sessions} PT sessions
-                </p>
+                <p className="text-xs font-medium text-zinc-500">New Member Enrollment</p>
+                <h3
+                  id="join-modal-title"
+                  className="mt-1 font-display text-2xl font-bold uppercase tracking-tight text-zinc-950"
+                >
+                  {receipt ? 'Membership Activated' : `Join ${selectedPlan.plan_name}`}
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedPlan(null)}
-                className="text-xs font-medium text-zinc-500 hover:text-zinc-900"
+                onClick={() => setCheckoutOpen(false)}
+                aria-label="Close enrollment dialog"
+                className="rounded p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
               >
-                Close
+                <X className="h-5 w-5" />
               </button>
             </div>
 
-            {confirmation ? (
-              <div className="mt-5 space-y-4">
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
-                  <p className="font-semibold">Welcome to IRONPULSE ATHLETICS, {confirmation.full_name}.</p>
-                  <p className="mt-1 text-xs text-emerald-800">
-                    Your {confirmation.plan_name} membership is active from{' '}
-                    <span className="font-mono">{confirmation.start_date}</span> through{' '}
-                    <span className="font-mono">{confirmation.end_date}</span>.
-                  </p>
-                  <p className="mt-2 font-mono text-xs text-emerald-900">
-                    Receipt: {confirmation.transaction_ref} · ${confirmation.amount_paid.toFixed(2)} settled
-                  </p>
+            {receipt ? (
+              <div className="mt-6 space-y-6">
+                <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-950">
+                  <Check className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-semibold">
+                      Welcome to IRONPULSE ATHLETICS, {receipt.full_name}.
+                    </p>
+                    <p className="mt-1 text-xs text-emerald-800">
+                      Your membership and payment have been recorded. You can now book classes or
+                      check in from the Member Portal.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-3">
+                <dl className="divide-y divide-zinc-200 border-y border-zinc-200 text-sm">
+                  <div className="flex justify-between py-2.5">
+                    <dt className="text-zinc-500">Plan</dt>
+                    <dd className="font-medium text-zinc-950">{receipt.plan_name}</dd>
+                  </div>
+                  <div className="flex justify-between py-2.5">
+                    <dt className="text-zinc-500">Member Email</dt>
+                    <dd className="font-mono text-xs text-zinc-900">{receipt.email}</dd>
+                  </div>
+                  <div className="flex justify-between py-2.5">
+                    <dt className="text-zinc-500">Active Period</dt>
+                    <dd className="font-mono text-xs tabular-nums text-zinc-900">
+                      {receipt.start_date} to {receipt.end_date}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2.5">
+                    <dt className="text-zinc-500">Amount Charged</dt>
+                    <dd className="font-mono font-semibold tabular-nums text-zinc-950">
+                      {formatCurrency(receipt.amount_paid)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2.5">
+                    <dt className="text-zinc-500">Receipt Reference</dt>
+                    <dd className="font-mono text-xs text-zinc-900">{receipt.transaction_ref}</dd>
+                  </div>
+                </dl>
+
+                <div className="flex flex-wrap items-center justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => setSelectedPlan(null)}
-                    className="rounded border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                    onClick={() => {
+                      setCheckoutOpen(false);
+                      onNavigate('classes');
+                    }}
+                    className="rounded border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
                   >
-                    Done
+                    Book First Class
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setSelectedPlan(null);
+                      setCheckoutOpen(false);
                       onNavigate('portal');
                     }}
-                    className="rounded bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                    className="rounded bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-500 whitespace-nowrap shrink-0"
                   >
                     Open Member Portal
                   </button>
@@ -380,96 +582,155 @@ export function HomeAndPlansView({
               </div>
             ) : (
               <form onSubmit={handleJoinSubmit} className="mt-5 space-y-4">
-                {formError && (
-                  <div className="rounded border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
-                    {formError}
-                  </div>
-                )}
+                <div>
+                  <label htmlFor="join-plan" className="block text-xs font-medium text-zinc-700">
+                    Membership Tier
+                  </label>
+                  <select
+                    id="join-plan"
+                    value={selectedPlan.plan_id}
+                    onChange={(e) => setSelectedPlanId(Number(e.target.value))}
+                    className="mt-1.5 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                  >
+                    {plans.map((p) => (
+                      <option key={p.plan_id} value={p.plan_id}>
+                        {p.plan_name} — {formatCurrency(p.price)} ({p.duration_days} days)
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-zinc-700 mb-1">Full Name</label>
+                    <label htmlFor="join-name" className="block text-xs font-medium text-zinc-700">
+                      Full Name
+                    </label>
                     <input
-                      required
+                      id="join-name"
                       type="text"
-                      value={form.full_name}
-                      onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))}
-                      placeholder="Jordan Mercer"
-                      className="w-full rounded border border-zinc-200 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Alex Morgan"
+                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-zinc-700 mb-1">Email Address</label>
+                    <label htmlFor="join-email" className="block text-xs font-medium text-zinc-700">
+                      Email Address
+                    </label>
                     <input
-                      required
+                      id="join-email"
                       type="email"
-                      value={form.email}
-                      onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                      placeholder="jordan@example.com"
-                      className="w-full rounded border border-zinc-200 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 mb-1">Phone Number</label>
-                    <input
                       required
-                      type="tel"
-                      value={form.phone}
-                      onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
-                      placeholder="+1-415-555-0199"
-                      className="w-full rounded border border-zinc-200 px-3 py-2 text-sm font-mono focus:border-zinc-950 focus:outline-none"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="alex.morgan@example.com"
+                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 mb-1">Date of Birth</label>
-                    <input
-                      required
-                      type="date"
-                      value={form.date_of_birth}
-                      onChange={(e) => setForm((f) => ({ ...f, date_of_birth: e.target.value }))}
-                      className="w-full rounded border border-zinc-200 px-3 py-2 text-sm font-mono focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 mb-1">Emergency Contact</label>
-                    <input
-                      required
-                      type="text"
-                      value={form.emergency_contact}
-                      onChange={(e) => setForm((f) => ({ ...f, emergency_contact: e.target.value }))}
-                      placeholder="Sam Mercer (+1-415-555-9199)"
-                      className="w-full rounded border border-zinc-200 px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 mb-1">Payment Method</label>
-                    <select
-                      value={form.payment_method}
-                      onChange={(e) => setForm((f) => ({ ...f, payment_method: e.target.value }))}
-                      className="w-full rounded border border-zinc-200 bg-white px-3 py-2 text-sm focus:border-zinc-950 focus:outline-none"
-                    >
-                      <option value="Card">Credit / Debit Card</option>
-                      <option value="UPI">UPI</option>
-                      <option value="Bank Transfer">Bank Transfer</option>
-                    </select>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-3 border-t border-zinc-100 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPlan(null)}
-                    className="rounded border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="join-phone" className="block text-xs font-medium text-zinc-700">
+                      Phone Number
+                    </label>
+                    <input
+                      id="join-phone"
+                      type="tel"
+                      required
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="(415) 555-0199"
+                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="join-dob" className="block text-xs font-medium text-zinc-700">
+                      Date of Birth
+                    </label>
+                    <input
+                      id="join-dob"
+                      type="date"
+                      required
+                      value={dob}
+                      onChange={(e) => setDob(e.target.value)}
+                      className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 tabular-nums focus:border-zinc-950 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="join-emergency"
+                    className="block text-xs font-medium text-zinc-700"
                   >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="rounded bg-orange-600 px-5 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50"
+                    Emergency Contact
+                  </label>
+                  <input
+                    id="join-emergency"
+                    type="text"
+                    required
+                    value={emergencyContact}
+                    onChange={(e) => setEmergencyContact(e.target.value)}
+                    placeholder="Jamie Morgan (415) 555-0144"
+                    className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <span className="block text-xs font-medium text-zinc-700">Payment Method</span>
+                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                    {(['Card', 'Apple Pay', 'ACH'] as const).map((method) => (
+                      <button
+                        key={method}
+                        type="button"
+                        onClick={() => setPaymentMethod(method)}
+                        className={`rounded border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                          paymentMethod === method
+                            ? 'border-zinc-950 bg-zinc-950 text-white'
+                            : 'border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500'
+                        }`}
+                      >
+                        {method}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {submitError && (
+                  <p
+                    role="alert"
+                    className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
                   >
-                    {submitting ? 'Activating...' : `Complete Sign-Up ($${selectedPlan.price.toFixed(0)})`}
-                  </button>
+                    {submitError}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between border-t border-zinc-200 pt-4">
+                  <div>
+                    <div className="text-xs text-zinc-500">Total Due Today</div>
+                    <div className="font-mono text-xl font-semibold tabular-nums text-zinc-950">
+                      {formatCurrency(selectedPlan.price)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutOpen(false)}
+                      className="rounded border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="rounded bg-orange-600 px-5 py-2 text-sm font-semibold text-white hover:bg-orange-500 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {submitting ? 'Activating...' : 'Complete Enrollment'}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}

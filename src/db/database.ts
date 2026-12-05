@@ -66,25 +66,40 @@ async function getEngine(): Promise<
   }
 
   // Zero-config embedded PostgreSQL (PGlite) when DATABASE_URL is not set
-  if (!pgLite) {
-    if (!fs.existsSync(path.dirname(PGLITE_DATA_DIR))) {
-      fs.mkdirSync(path.dirname(PGLITE_DATA_DIR), { recursive: true });
-    }
-    pgLite = new PGlite(PGLITE_DATA_DIR);
-  }
   if (!initPromise) {
     initPromise = (async () => {
-      await pgLite!.waitReady;
+      if (!fs.existsSync(path.dirname(PGLITE_DATA_DIR))) {
+        fs.mkdirSync(path.dirname(PGLITE_DATA_DIR), { recursive: true });
+      }
+
+      const startPglite = async () => {
+        const instance = new PGlite(PGLITE_DATA_DIR);
+        await instance.waitReady;
+        return instance;
+      };
+
+      try {
+        pgLite = await startPglite();
+      } catch (err) {
+        console.warn('Embedded PostgreSQL data directory could not start cleanly; rebuilding from SQL scripts:', err);
+        fs.rmSync(PGLITE_DATA_DIR, { recursive: true, force: true });
+        pgLite = await startPglite();
+      }
+
       await ensureSchemaAndSeed(
         async (sql) => {
           await pgLite!.exec(sql);
         },
         (sql, params) => pgLite!.query(sql, params)
       );
-    })();
+    })().catch((err) => {
+      pgLite = null;
+      initPromise = null;
+      throw err;
+    });
   }
   await initPromise;
-  return { kind: 'pglite', db: pgLite };
+  return { kind: 'pglite', db: pgLite! };
 }
 
 export async function initDatabase(): Promise<void> {
