@@ -85,6 +85,10 @@ async function getEngine(): Promise<
       }
 
       const startPglite = async () => {
+        const pidFile = path.join(PGLITE_DATA_DIR, 'postmaster.pid');
+        if (fs.existsSync(pidFile)) {
+          fs.rmSync(pidFile, { force: true });
+        }
         const instance = new PGlite(PGLITE_DATA_DIR);
         await instance.waitReady;
         return instance;
@@ -116,6 +120,26 @@ async function getEngine(): Promise<
 
 export async function initDatabase(): Promise<void> {
   await getEngine();
+}
+
+export async function closeDatabase(): Promise<void> {
+  if (pgLite) {
+    try {
+      await pgLite.close();
+    } catch {
+      // ignore shutdown errors
+    }
+    pgLite = null;
+  }
+  if (pgPool) {
+    try {
+      await pgPool.end();
+    } catch {
+      // ignore shutdown errors
+    }
+    pgPool = null;
+  }
+  initPromise = null;
 }
 
 export async function query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
