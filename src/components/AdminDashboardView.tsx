@@ -8,6 +8,7 @@ import type {
   MembershipPlan,
 } from '../types.ts';
 import { formatINR } from '../utils/currency.ts';
+import { formatBillingMonth } from '../utils/date.ts';
 
 interface AdminDashboardViewProps {
   authToken: string;
@@ -54,7 +55,7 @@ export function AdminDashboardView({
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newPhone, setNewPhone] = useState('');
-  const [newDob, setNewDob] = useState('1994-05-12');
+  const [newDob, setNewDob] = useState('12-05-1994');
   const [newEmergency, setNewEmergency] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newPlanId, setNewPlanId] = useState<string>(
@@ -468,7 +469,7 @@ export function AdminDashboardView({
                         <div key={row.billing_month}>
                           <div className="flex items-center justify-between text-xs">
                             <span className="font-mono font-medium tabular-nums text-zinc-900">
-                              {row.billing_month}
+                              {formatBillingMonth(row.billing_month)}
                             </span>
                             <span className="font-mono tabular-nums text-zinc-600">
                               {row.transactions} txns ·{' '}
@@ -1106,15 +1107,19 @@ export function AdminDashboardView({
                 </div>
                 <div>
                   <label htmlFor="add-member-dob" className="block text-xs font-medium text-zinc-700">
-                    Date of Birth
+                    Date of Birth (DD-MM-YYYY)
                   </label>
                   <input
                     id="add-member-dob"
-                    type="date"
+                    type="text"
+                    inputMode="numeric"
                     required
                     value={newDob}
                     onChange={(e) => setNewDob(e.target.value)}
-                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm tabular-nums focus:border-zinc-950 focus:outline-none"
+                    placeholder="DD-MM-YYYY"
+                    pattern="\d{2}-\d{2}-\d{4}"
+                    title="Enter date in DD-MM-YYYY format"
+                    className="mt-1 w-full rounded border border-zinc-300 px-3 py-2 text-sm font-mono tabular-nums focus:border-zinc-950 focus:outline-none"
                   />
                 </div>
               </div>

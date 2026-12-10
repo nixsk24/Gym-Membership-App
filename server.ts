@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { initDatabase, query, queryOne, withTransaction } from './src/db/database.ts';
+import { ensureUpcomingSessions, initDatabase, query, queryOne, withTransaction } from './src/db/database.ts';
 import {
   hashPassword,
   requireAuth,
@@ -48,6 +48,44 @@ function generateTransactionRef(prefix = 'TXN-IP'): string {
   return `${prefix}-${Date.now().toString().slice(-5)}-${suffix}`;
 }
 
+function parseFlexibleDateToIso(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  let day: number;
+  let month: number;
+  let year: number;
+
+  const dmyMatch = trimmed.match(/^(\d{1,2})[-/\s](\d{1,2})[-/\s](\d{4})$/);
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+
+  if (dmyMatch) {
+    day = Number(dmyMatch[1]);
+    month = Number(dmyMatch[2]);
+    year = Number(dmyMatch[3]);
+  } else if (ymdMatch) {
+    year = Number(ymdMatch[1]);
+    month = Number(ymdMatch[2]);
+    day = Number(ymdMatch[3]);
+  } else {
+    return null;
+  }
+
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return `${year}-${mm}-${dd}`;
+}
+
 // ===========================================================================
 // A. AUTHENTICATION ENDPOINTS (Customer Sign Up/In + Separate Staff Login)
 // ===========================================================================
@@ -74,6 +112,10 @@ app.post('/api/auth/signup', async (req, res) => {
 
   if (!trimmedName || !normalizedEmail || !trimmedPhone || !trimmedDob || !trimmedEmergency) {
     return res.status(400).json({ error: 'Please complete all required registration fields.' });
+  }
+  const isoDob = parseFlexibleDateToIso(trimmedDob);
+  if (!isoDob) {
+    return res.status(400).json({ error: 'Please enter Date of Birth in DD-MM-YYYY format.' });
   }
   if (rawPassword.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
@@ -114,7 +156,7 @@ app.post('/api/auth/signup', async (req, res) => {
         `INSERT INTO members (full_name, email, phone, date_of_birth, join_date, emergency_contact)
          VALUES ($1, $2, $3, $4::DATE, CURRENT_DATE, $5)
          RETURNING member_id, full_name, email`,
-        [trimmedName, normalizedEmail, trimmedPhone, trimmedDob, trimmedEmergency]
+        [trimmedName, normalizedEmail, trimmedPhone, isoDob, trimmedEmergency]
       );
       const member = memberRes.rows[0];
 
@@ -165,7 +207,7 @@ app.post('/api/auth/signup', async (req, res) => {
         }>(
           `INSERT INTO subscriptions (member_id, plan_id, start_date, end_date, status)
            VALUES ($1, $2, CURRENT_DATE, CURRENT_DATE + ($3 * INTERVAL '1 day'), 'Active')
-           RETURNING subscription_id, TO_CHAR(start_date, 'YYYY-MM-DD') AS start_date, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date`,
+           RETURNING subscription_id, TO_CHAR(start_date, 'DD-MM-YYYY') AS start_date, TO_CHAR(end_date, 'DD-MM-YYYY') AS end_date`,
           [member.member_id, plan.plan_id, plan.duration_days]
         );
         const sub = subRes.rows[0];
@@ -347,6 +389,7 @@ app.get('/api/trainers', async (_req, res) => {
 
 app.get('/api/sessions', async (_req, res) => {
   try {
+    await ensureUpcomingSessions();
     const sessions = await query(`
       SELECT
         ws.session_id,
@@ -354,7 +397,7 @@ app.get('/api/sessions', async (_req, res) => {
         t.full_name AS trainer_name,
         t.specialty AS trainer_specialty,
         ws.title,
-        TO_CHAR(ws.session_date, 'YYYY-MM-DD') AS session_date,
+        TO_CHAR(ws.session_date, 'DD-MM-YYYY') AS session_date,
         TO_CHAR(ws.start_time, 'HH24:MI') AS start_time,
         TO_CHAR(ws.end_time, 'HH24:MI') AS end_time,
         ws.max_capacity,
@@ -388,7 +431,10 @@ app.post('/api/sessions/:id/book', requireCustomer, async (req: AuthenticatedReq
 
   try {
     const activeSub = await queryOne<{ subscription_id: number }>(
-      `SELECT subscription_id FROM subscriptions WHERE member_id = $1 AND status = 'Active' LIMIT 1`,
+      `SELECT subscription_id
+       FROM subscriptions
+       WHERE member_id = $1 AND status = 'Active' AND end_date >= CURRENT_DATE
+       LIMIT 1`,
       [memberId]
     );
     if (!activeSub) {
@@ -400,7 +446,7 @@ app.post('/api/sessions/:id/book', requireCustomer, async (req: AuthenticatedReq
     const booking = await queryOne<{ booking_id: number; booked_at: string }>(
       `INSERT INTO session_bookings (session_id, member_id)
        VALUES ($1, $2)
-       RETURNING booking_id, TO_CHAR(booked_at, 'YYYY-MM-DD HH24:MI') AS booked_at`,
+       RETURNING booking_id, TO_CHAR(booked_at, 'DD-MM-YYYY HH24:MI') AS booked_at`,
       [sessionId, memberId]
     );
 
@@ -438,8 +484,8 @@ app.get('/api/portal', requireCustomer, async (req: AuthenticatedRequest, res) =
          full_name,
          email,
          phone,
-         TO_CHAR(date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
-         TO_CHAR(join_date, 'YYYY-MM-DD') AS join_date,
+         TO_CHAR(date_of_birth, 'DD-MM-YYYY') AS date_of_birth,
+         TO_CHAR(join_date, 'DD-MM-YYYY') AS join_date,
          emergency_contact
        FROM members
        WHERE member_id = $1`,
@@ -459,8 +505,8 @@ app.get('/api/portal', requireCustomer, async (req: AuthenticatedRequest, res) =
          p.duration_days,
          p.personal_training_sessions,
          p.description,
-         TO_CHAR(s.start_date, 'YYYY-MM-DD') AS start_date,
-         TO_CHAR(s.end_date, 'YYYY-MM-DD') AS end_date,
+         TO_CHAR(s.start_date, 'DD-MM-YYYY') AS start_date,
+         TO_CHAR(s.end_date, 'DD-MM-YYYY') AS end_date,
          (s.end_date - CURRENT_DATE)::INTEGER AS days_remaining,
          s.status
        FROM subscriptions s
@@ -479,8 +525,8 @@ app.get('/api/portal', requireCustomer, async (req: AuthenticatedRequest, res) =
          p.price::FLOAT AS price,
          p.duration_days,
          p.personal_training_sessions,
-         TO_CHAR(s.start_date, 'YYYY-MM-DD') AS start_date,
-         TO_CHAR(s.end_date, 'YYYY-MM-DD') AS end_date,
+         TO_CHAR(s.start_date, 'DD-MM-YYYY') AS start_date,
+         TO_CHAR(s.end_date, 'DD-MM-YYYY') AS end_date,
          s.status
        FROM subscriptions s
        INNER JOIN membership_plans p ON s.plan_id = p.plan_id
@@ -494,7 +540,7 @@ app.get('/api/portal', requireCustomer, async (req: AuthenticatedRequest, res) =
          pay.payment_id,
          pay.amount::FLOAT AS amount,
          pay.payment_method,
-         TO_CHAR(pay.payment_date, 'YYYY-MM-DD') AS payment_date,
+         TO_CHAR(pay.payment_date, 'DD-MM-YYYY') AS payment_date,
          pay.transaction_ref,
          p.plan_name
        FROM payments pay
@@ -512,10 +558,10 @@ app.get('/api/portal', requireCustomer, async (req: AuthenticatedRequest, res) =
          ws.title,
          t.full_name AS trainer_name,
          t.specialty AS trainer_specialty,
-         TO_CHAR(ws.session_date, 'YYYY-MM-DD') AS session_date,
+         TO_CHAR(ws.session_date, 'DD-MM-YYYY') AS session_date,
          TO_CHAR(ws.start_time, 'HH24:MI') AS start_time,
          TO_CHAR(ws.end_time, 'HH24:MI') AS end_time,
-         TO_CHAR(sb.booked_at, 'YYYY-MM-DD HH24:MI') AS booked_at
+         TO_CHAR(sb.booked_at, 'DD-MM-YYYY HH24:MI') AS booked_at
        FROM session_bookings sb
        INNER JOIN workout_sessions ws ON sb.session_id = ws.session_id
        INNER JOIN trainers t ON ws.trainer_id = t.trainer_id
@@ -527,8 +573,8 @@ app.get('/api/portal', requireCustomer, async (req: AuthenticatedRequest, res) =
     const attendance = await query(
       `SELECT
          log_id,
-         TO_CHAR(check_in_time, 'YYYY-MM-DD HH24:MI') AS check_in_time,
-         TO_CHAR(check_out_time, 'YYYY-MM-DD HH24:MI') AS check_out_time
+         TO_CHAR(check_in_time, 'DD-MM-YYYY HH24:MI') AS check_in_time,
+         TO_CHAR(check_out_time, 'DD-MM-YYYY HH24:MI') AS check_out_time
        FROM attendance_logs
        WHERE member_id = $1
        ORDER BY check_in_time DESC
@@ -558,7 +604,7 @@ app.post('/api/portal/checkin', requireCustomer, async (req: AuthenticatedReques
         `UPDATE attendance_logs
          SET check_out_time = NOW()
          WHERE log_id = $1
-         RETURNING log_id, TO_CHAR(check_out_time, 'YYYY-MM-DD HH24:MI') AS check_out_time`,
+         RETURNING log_id, TO_CHAR(check_out_time, 'DD-MM-YYYY HH24:MI') AS check_out_time`,
         [openLog.log_id]
       );
       return res.json({ action: 'checked_out', ...updated });
@@ -567,7 +613,7 @@ app.post('/api/portal/checkin', requireCustomer, async (req: AuthenticatedReques
     const inserted = await queryOne<{ log_id: number; check_in_time: string }>(
       `INSERT INTO attendance_logs (member_id, check_in_time)
        VALUES ($1, NOW())
-       RETURNING log_id, TO_CHAR(check_in_time, 'YYYY-MM-DD HH24:MI') AS check_in_time`,
+       RETURNING log_id, TO_CHAR(check_in_time, 'DD-MM-YYYY HH24:MI') AS check_in_time`,
       [memberId]
     );
     res.status(201).json({ action: 'checked_in', ...inserted });
@@ -619,7 +665,7 @@ app.post('/api/portal/subscribe', requireCustomer, async (req: AuthenticatedRequ
       }>(
         `INSERT INTO subscriptions (member_id, plan_id, start_date, end_date, status)
          VALUES ($1, $2, CURRENT_DATE, CURRENT_DATE + ($3 * INTERVAL '1 day'), 'Active')
-         RETURNING subscription_id, TO_CHAR(start_date, 'YYYY-MM-DD') AS start_date, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date`,
+         RETURNING subscription_id, TO_CHAR(start_date, 'DD-MM-YYYY') AS start_date, TO_CHAR(end_date, 'DD-MM-YYYY') AS end_date`,
         [memberId, plan.plan_id, plan.duration_days]
       );
       const sub = subRes.rows[0];
@@ -770,7 +816,7 @@ app.get('/api/admin/overview', requireStaff, async (_req, res) => {
         email,
         COALESCE(staff_title, 'Club Staff') AS staff_title,
         is_active,
-        TO_CHAR(created_at, 'YYYY-MM-DD') AS created_at
+        TO_CHAR(created_at, 'DD-MM-YYYY') AS created_at
       FROM user_accounts
       WHERE role = 'staff' AND is_active = TRUE
       ORDER BY account_id ASC
@@ -785,7 +831,7 @@ app.get('/api/admin/overview', requireStaff, async (_req, res) => {
         phone,
         plan_name,
         renewal_price::FLOAT AS renewal_price,
-        TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date,
+        TO_CHAR(end_date, 'DD-MM-YYYY') AS end_date,
         days_remaining
       FROM vw_expiring_subscriptions
       ORDER BY days_remaining ASC, full_name ASC
@@ -840,8 +886,8 @@ app.get('/api/admin/members', requireStaff, async (req, res) => {
         m.full_name,
         m.email,
         m.phone,
-        TO_CHAR(m.date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
-        TO_CHAR(m.join_date, 'YYYY-MM-DD') AS join_date,
+        TO_CHAR(m.date_of_birth, 'DD-MM-YYYY') AS date_of_birth,
+        TO_CHAR(m.join_date, 'DD-MM-YYYY') AS join_date,
         m.emergency_contact,
         EXISTS (
           SELECT 1 FROM user_accounts ua WHERE ua.member_id = m.member_id AND ua.is_active = TRUE
@@ -850,11 +896,11 @@ app.get('/api/admin/members', requireStaff, async (req, res) => {
         latest.plan_id,
         latest.plan_name,
         latest.price::FLOAT AS plan_price,
-        TO_CHAR(latest.start_date, 'YYYY-MM-DD') AS start_date,
-        TO_CHAR(latest.end_date, 'YYYY-MM-DD') AS end_date,
+        TO_CHAR(latest.start_date, 'DD-MM-YYYY') AS start_date,
+        TO_CHAR(latest.end_date, 'DD-MM-YYYY') AS end_date,
         COALESCE(latest.status, 'None') AS subscription_status,
         (
-          SELECT TO_CHAR(MAX(a.check_in_time), 'YYYY-MM-DD HH24:MI')
+          SELECT TO_CHAR(MAX(a.check_in_time), 'DD-MM-YYYY HH24:MI')
           FROM attendance_logs a
           WHERE a.member_id = m.member_id
         ) AS last_check_in
@@ -903,6 +949,10 @@ app.post('/api/admin/members', requireStaff, async (req, res) => {
   if (!trimmedName || !normalizedEmail || !trimmedPhone || !trimmedDob || !trimmedEmergency) {
     return res.status(400).json({ error: 'Please complete all required member registration details.' });
   }
+  const isoDob = parseFlexibleDateToIso(trimmedDob);
+  if (!isoDob) {
+    return res.status(400).json({ error: 'Please enter Date of Birth in DD-MM-YYYY format.' });
+  }
   if (rawPassword && rawPassword.length < 6) {
     return res.status(400).json({ error: 'Member portal password must be at least 6 characters.' });
   }
@@ -918,7 +968,7 @@ app.post('/api/admin/members', requireStaff, async (req, res) => {
         `INSERT INTO members (full_name, email, phone, date_of_birth, join_date, emergency_contact)
          VALUES ($1, $2, $3, $4::DATE, CURRENT_DATE, $5)
          RETURNING member_id, full_name, email`,
-        [trimmedName, normalizedEmail, trimmedPhone, trimmedDob, trimmedEmergency]
+        [trimmedName, normalizedEmail, trimmedPhone, isoDob, trimmedEmergency]
       );
       const member = memberRes.rows[0];
 
@@ -957,7 +1007,7 @@ app.post('/api/admin/members', requireStaff, async (req, res) => {
         const subRes = await tx.query<{ subscription_id: number; end_date: string }>(
           `INSERT INTO subscriptions (member_id, plan_id, start_date, end_date, status)
            VALUES ($1, $2, CURRENT_DATE, CURRENT_DATE + ($3 * INTERVAL '1 day'), 'Active')
-           RETURNING subscription_id, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date`,
+           RETURNING subscription_id, TO_CHAR(end_date, 'DD-MM-YYYY') AS end_date`,
           [member.member_id, plan.plan_id, plan.duration_days]
         );
         const sub = subRes.rows[0];
@@ -1032,7 +1082,7 @@ app.post('/api/admin/renew', requireStaff, async (req, res) => {
       const subRes = await tx.query<{ subscription_id: number; end_date: string }>(
         `INSERT INTO subscriptions (member_id, plan_id, start_date, end_date, status)
          VALUES ($1, $2, CURRENT_DATE, CURRENT_DATE + ($3 * INTERVAL '1 day'), 'Active')
-         RETURNING subscription_id, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date`,
+         RETURNING subscription_id, TO_CHAR(end_date, 'DD-MM-YYYY') AS end_date`,
         [memberId, plan.plan_id, plan.duration_days]
       );
       const sub = subRes.rows[0];
@@ -1066,6 +1116,7 @@ app.post('/api/admin/renew', requireStaff, async (req, res) => {
 // 5. Attendance & Operations
 app.get('/api/admin/attendance', requireStaff, async (_req, res) => {
   try {
+    await ensureUpcomingSessions();
     const logs = await query(`
       SELECT
         a.log_id,
@@ -1073,8 +1124,8 @@ app.get('/api/admin/attendance', requireStaff, async (_req, res) => {
         m.full_name,
         m.email,
         COALESCE(v.plan_name, 'Inactive / Walk-In') AS plan_name,
-        TO_CHAR(a.check_in_time, 'YYYY-MM-DD HH24:MI') AS check_in_time,
-        TO_CHAR(a.check_out_time, 'YYYY-MM-DD HH24:MI') AS check_out_time
+        TO_CHAR(a.check_in_time, 'DD-MM-YYYY HH24:MI') AS check_in_time,
+        TO_CHAR(a.check_out_time, 'DD-MM-YYYY HH24:MI') AS check_out_time
       FROM attendance_logs a
       INNER JOIN members m ON a.member_id = m.member_id
       LEFT JOIN vw_active_member_profiles v ON m.member_id = v.member_id
@@ -1087,7 +1138,7 @@ app.get('/api/admin/attendance', requireStaff, async (_req, res) => {
         ws.session_id,
         ws.title,
         t.full_name AS trainer_name,
-        TO_CHAR(ws.session_date, 'YYYY-MM-DD') AS session_date,
+        TO_CHAR(ws.session_date, 'DD-MM-YYYY') AS session_date,
         TO_CHAR(ws.start_time, 'HH24:MI') AS start_time,
         TO_CHAR(ws.end_time, 'HH24:MI') AS end_time,
         ws.max_capacity,
@@ -1097,7 +1148,7 @@ app.get('/api/admin/attendance', requireStaff, async (_req, res) => {
               'booking_id', sb.booking_id,
               'member_id', m.member_id,
               'full_name', m.full_name,
-              'booked_at', TO_CHAR(sb.booked_at, 'MM-DD HH24:MI')
+              'booked_at', TO_CHAR(sb.booked_at, 'DD-MM-YYYY HH24:MI')
             )
             ORDER BY sb.booked_at ASC
           ) FILTER (WHERE sb.booking_id IS NOT NULL),

@@ -30,7 +30,7 @@ export function AuthView({
   const [fullName, setFullName] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [dob, setDob] = useState('1996-05-15');
+  const [dob, setDob] = useState('15-05-1996');
   const [emergencyContact, setEmergencyContact] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
@@ -387,15 +387,19 @@ export function AuthView({
                 </div>
                 <div>
                   <label htmlFor="signup-dob" className="block text-xs font-medium text-zinc-700">
-                    Date of Birth
+                    Date of Birth (DD-MM-YYYY)
                   </label>
                   <input
                     id="signup-dob"
-                    type="date"
+                    type="text"
+                    inputMode="numeric"
                     required
                     value={dob}
                     onChange={(e) => setDob(e.target.value)}
-                    className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm tabular-nums text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                    placeholder="DD-MM-YYYY"
+                    pattern="\d{2}-\d{2}-\d{4}"
+                    title="Enter date in DD-MM-YYYY format"
+                    className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm font-mono tabular-nums text-zinc-950 focus:border-zinc-950 focus:outline-none"
                   />
                 </div>
               </div>

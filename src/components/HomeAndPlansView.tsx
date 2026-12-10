@@ -88,7 +88,7 @@ export function HomeAndPlansView({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [dob, setDob] = useState('1995-06-15');
+  const [dob, setDob] = useState('15-06-1995');
   const [emergencyContact, setEmergencyContact] = useState('');
   const [password, setPassword] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'Card' | 'NetBanking' | 'Cash'>('UPI');
@@ -696,15 +696,19 @@ export function HomeAndPlansView({
                       </div>
                       <div>
                         <label htmlFor="join-dob" className="block text-xs font-medium text-zinc-700">
-                          Date of Birth
+                          Date of Birth (DD-MM-YYYY)
                         </label>
                         <input
                           id="join-dob"
-                          type="date"
+                          type="text"
+                          inputMode="numeric"
                           required
                           value={dob}
                           onChange={(e) => setDob(e.target.value)}
-                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm text-zinc-950 tabular-nums focus:border-zinc-950 focus:outline-none"
+                          placeholder="DD-MM-YYYY"
+                          pattern="\d{2}-\d{2}-\d{4}"
+                          title="Enter date in DD-MM-YYYY format"
+                          className="mt-1.5 w-full rounded border border-zinc-300 px-3 py-2 text-sm font-mono text-zinc-950 tabular-nums focus:border-zinc-950 focus:outline-none"
                         />
                       </div>
                     </div>

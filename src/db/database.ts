@@ -17,6 +17,30 @@ let pgPool: Pool | null = null;
 let pgLite: PGlite | null = null;
 let initPromise: Promise<void> | null = null;
 
+async function shiftStaleSessionsIfNeeded(
+  runQuery: DbClient['query']
+): Promise<void> {
+  const upcoming = await runQuery<{ upcoming_count: number }>(
+    `SELECT COUNT(*)::INTEGER AS upcoming_count
+     FROM workout_sessions
+     WHERE session_date >= CURRENT_DATE`
+  );
+  if ((upcoming.rows[0]?.upcoming_count ?? 0) === 0) {
+    const shiftRes = await runQuery<{ shift_days: number | null }>(
+      `SELECT (CURRENT_DATE - MIN(session_date))::INTEGER AS shift_days
+       FROM workout_sessions`
+    );
+    const shiftDays = shiftRes.rows[0]?.shift_days;
+    if (shiftDays && shiftDays > 0) {
+      await runQuery(
+        `UPDATE workout_sessions
+         SET session_date = session_date + $1::INTEGER`,
+        [shiftDays]
+      );
+    }
+  }
+}
+
 async function ensureSchemaAndSeed(execSql: (sql: string) => Promise<void>, runQuery: DbClient['query']): Promise<void> {
   const check = await runQuery<{ has_members: boolean; has_accounts: boolean }>(
     `SELECT
@@ -44,6 +68,20 @@ async function ensureSchemaAndSeed(execSql: (sql: string) => Promise<void>, runQ
     await execSql(schemaSql);
     await execSql(viewsSql);
     await execSql(seedSql);
+  }
+
+  await shiftStaleSessionsIfNeeded(runQuery);
+}
+
+export async function ensureUpcomingSessions(): Promise<void> {
+  const engine = await getEngine();
+  if (engine.kind === 'pg') {
+    await shiftStaleSessionsIfNeeded(
+      <T = Record<string, unknown>>(sql: string, params?: unknown[]) =>
+        engine.pool.query(sql, params) as unknown as Promise<{ rows: T[] }>
+    );
+  } else {
+    await shiftStaleSessionsIfNeeded((sql, params) => engine.db.query(sql, params));
   }
 }
 

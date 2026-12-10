@@ -22,17 +22,6 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
-function formatDateLabel(isoDate: string): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  if (!y || !m || !d) return isoDate;
-  const date = new Date(y, m - 1, d);
-  return date.toLocaleDateString('en-IN', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-}
-
 export function TrainersAndClassesView({
   trainers,
   sessions,
@@ -50,7 +39,7 @@ export function TrainersAndClassesView({
   >({});
 
   const availableDates = useMemo(() => {
-    return Array.from(new Set(sessions.map((s) => s.session_date))).sort();
+    return Array.from(new Set(sessions.map((s) => s.session_date)));
   }, [sessions]);
 
   const filteredSessions = useMemo(() => {
@@ -244,7 +233,7 @@ export function TrainersAndClassesView({
                     : 'bg-stone-100 text-zinc-700 hover:bg-stone-200'
                 }`}
               >
-                {formatDateLabel(d)}
+                {d}
               </button>
             ))}
           </div>
@@ -308,7 +297,7 @@ export function TrainersAndClassesView({
                       <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
                         <span className="inline-flex items-center gap-1 font-mono tabular-nums text-zinc-800">
                           <Calendar className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-                          {formatDateLabel(session.session_date)}
+                          {session.session_date}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 font-mono tabular-nums text-zinc-800">
@@ -395,16 +384,28 @@ export function TrainersAndClassesView({
                   {feedback && (
                     <div
                       role={feedback.kind === 'error' ? 'alert' : 'status'}
-                      className={`mt-3 flex items-center gap-2 rounded border px-3 py-2 text-xs ${
+                      className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs ${
                         feedback.kind === 'success'
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                           : 'border-red-200 bg-red-50 text-red-800'
                       }`}
                     >
-                      {feedback.kind === 'success' && (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
-                      )}
-                      <span>{feedback.message}</span>
+                      <span className="flex items-center gap-2">
+                        {feedback.kind === 'success' && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                        )}
+                        <span>{feedback.message}</span>
+                      </span>
+                      {feedback.kind === 'error' &&
+                        feedback.message.toLowerCase().includes('active membership plan') && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('portal')}
+                            className="rounded bg-red-800 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 whitespace-nowrap shrink-0"
+                          >
+                            Activate a Plan
+                          </button>
+                        )}
                     </div>
                   )}
                 </div>
